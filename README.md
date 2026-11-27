@@ -370,20 +370,25 @@ bin/super-pi chat --workflow build
 
 In chat, use `/mode ask`, `/mode plan`, `/mode build`, or `/mode <custom-id>`. `/workflow` is a compatibility alias. `/plan <task>` selects Plan and submits the task. Legacy `/mode plan`, `/mode accept-edits`, and `/mode auto` still work within the harness ceiling. `--continue` and `--conversation` preserve the active profile, including its definition snapshot; explicit flags can select another. Existing `workflowMode` sessions migrate to `pi.agent.profile`.
 
-`SuperPi.Plugins.Profiles` can be composed into any harness:
+`SuperPi.Plugins.Profiles` can be composed into any harness. `Harness.Code` is the coding example (Ask, Plan, Build). `Harness.Assistant` is the non-coding example:
 
 ```elixir
 {Plugins.Profiles,
  profiles: [
-   %{id: "quick", name: "Quick answer", prompt: "Answer briefly.", effort: "low"},
-   %{id: "research", name: "Research", prompt: "Compare sources and explain your findings.",
-     execution_mode: "plan", tools: {:only, ["web_search", "web_fetch"]}, effort: "high"}
+   %{id: "assist", name: "Assist", execution_mode: "accept-edits", tools: :all},
+   %{id: "quick", name: "Quick answer", execution_mode: "accept-edits", tools: :all,
+     effort: "low", prompt: "Answer briefly. ..."},
+   %{id: "research", name: "Research", execution_mode: "plan",
+     tools: {:only, ["web_search", "web_fetch"]}, effort: "high",
+     prompt: "Compare several sources and explain your findings. ..."}
  ],
- default: :quick,
+ default: :assist,
  discover: false}
 ```
 
-Profiles requires an explicit list of valid maps; it has no built-in persona defaults. The Code example supplies `SuperPi.Harness.CodeProfiles.all()` to choose Ask, Plan and Build. Each profile has `id`, `name`, `description`, `execution_mode`, `tools` (`:all`, `{:only, names}`, or `{:except, names}`), and `prompt`. Omitted `execution_mode` defaults to read-only `plan`. Optional `model` and `effort` override a request without replacing the base settings. Explicit effort reaches the OpenAI Chat/Responses adapters; support in other providers depends on their adapter. Place Profiles before PromptCustomizer so its request hook filters tools before prompt assembly. Tool declarations and all durable hooks finish before any request hook runs, including providers added through `extra_plugins`.
+The default `assist` profile keeps the Assistant's previous behaviour. Switch with `/mode quick` or `/mode research`. Leaving `research` for `assist` raises permissions, so it asks the human. `Planner` stays one read-only boundary, so it does not compose Profiles. `Librarian` runs with no human present, so profiles add nothing there.
+
+Profiles requires an explicit list of valid maps; it has no built-in persona defaults. Code supplies `SuperPi.Harness.CodeProfiles.all()`, and Assistant lists its three maps inline. Each profile has `id`, `name`, `description`, `execution_mode`, `tools` (`:all`, `{:only, names}`, or `{:except, names}`), and `prompt`. Omitted `execution_mode` defaults to read-only `plan`. Optional `model` and `effort` override a request without replacing the base settings. Explicit effort reaches the OpenAI Chat/Responses adapters; support in other providers depends on their adapter. Place Profiles before PromptCustomizer so its request hook filters tools before prompt assembly. Tool declarations and all durable hooks finish before any request hook runs, including providers added through `extra_plugins`.
 
 Profiles only filter the composed harness loadout and cannot exceed `maxExecutionMode`. The plugin adds the administrative `switch_mode` tool and owns `/mode`, `/workflow` and `/plan` regardless of its order relative to SlashCommands. The separate Approvals plugin supplies command/folder approval requests and constrained Git inspection; administrative requests remain available across profiles and respect deny rules. Permissions is the single policy gate for both tool presentation and forced calls, including excluded tools in Build. Lifecycle plugins with undeclared or mutating effects are inactive in Plan. Passive safety hooks explicitly declare `[]`; internal transcript logging declares `[:audit]`. The built-in Planner harness does not compose Profiles and stays read-only (mode `plan`, ceiling `plan`). ACP and CLI use the generic `SuperPi.SessionModes` contract; harnesses without a mode provider keep the permission-mode picker. Gateway, RPC and MCP sessions are capped at `remote_max_mode`, including a `/mode` typed in chat. Markdown subagent roles are outside this phase. Agent files whose `model` is `inherit` or a family alias (`sonnet`, `opus`, `haiku`) use the harness model.
 
@@ -470,7 +475,7 @@ end
 | Harness | Id | The line that separates it |
 |---|---|---|
 | `SuperPi.Harness.Code` | `super-pi-code` | **Changes a repository, and can undo the change.** `GitCheckpoint` and `AutoCommit` (off by default), rules, skills, hooks, slash commands, model cascading (`JevRouter`). |
-| `SuperPi.Harness.Assistant` | `super-pi-assistant` | **Works with a person and reaches the web.** `Questionnaire`, `StructuredOutput`, `Handoff`, `Subagent`, `Web`, `CustomCompaction`. Workspace kind `none`: no file tools, no shell. Its tools are MCP connectors (hosted over HTTP) and the web. |
+| `SuperPi.Harness.Assistant` | `super-pi-assistant` | **Works with a person and reaches the web.** `Questionnaire`, `StructuredOutput`, `Handoff`, `Subagent`, `Web`, `CustomCompaction`. `Profiles` (assist, quick, research). Workspace kind `none`: no file tools, no shell. Its tools are MCP connectors (hosted over HTTP) and the web. |
 | `SuperPi.Harness.Librarian` | `super-pi-librarian` | **Runs with no person present, and remembers.** `Memory`, `Scheduler`, `Web`. The tool loadout has no `bash`. Workspace roots come from `config :super_pi, :knowledge_paths`. |
 | `SuperPi.Harness.Planner` | `super-pi-planner` | **Cannot write.** Read-only tools, mode `plan` with ceiling `plan`, workspace confinement, protected paths. |
 

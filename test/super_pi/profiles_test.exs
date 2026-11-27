@@ -373,4 +373,76 @@ defmodule SuperPi.ProfilesTest do
              migrated
            ) == [Permissions, Profiles, SuperPi.Plugins.ProtectedPaths]
   end
+
+  describe "Assistant example harness" do
+    alias SuperPi.Harness.{Assistant, Defaults}
+
+    # The Web tools are declared by a durable hook, so start from the stored agent.
+    defp assistant_agent(profile \\ nil) do
+      {stored, _request} =
+        Extension.run_agent_start(Assistant.extensions(), Assistant.agent_defaults(), %{})
+
+      if profile, do: elem(Profiles.select(stored, profile), 1), else: stored
+    end
+
+    defp assistant_request(agent) do
+      {_stored, request} = Extension.run_agent_start(Assistant.extensions(), agent, %{})
+      request
+    end
+
+    defp offered(agent),
+      do: agent |> assistant_request() |> Map.fetch!("tools") |> Enum.map(& &1["name"])
+
+    test "the default profile keeps the Assistant behaviour" do
+      agent = assistant_agent()
+      assert agent["profile"] == "assist"
+      assert agent["executionMode"] == "accept-edits"
+      assert agent["maxExecutionMode"] == "accept-edits"
+      assert agent["workspace"] == %{"kind" => "none"}
+
+      assert Enum.all?(
+               ["web_fetch", "todo", "delegate_subagent", "switch_mode"],
+               &(&1 in offered(agent))
+             )
+    end
+
+    test "research is read-only, web-only and high effort" do
+      agent = assistant_agent("research")
+      assert agent["executionMode"] == "plan"
+      assert assistant_request(agent)["effort"] == "high"
+      assert Enum.sort(offered(agent) -- ["web_search"]) == ["switch_mode", "web_fetch"]
+
+      for tool <- ["todo", "delegate_subagent"] do
+        assert {:block, _} = Permissions.evaluate(tool, %{}, agent, %{})
+      end
+
+      assert :allow =
+               Permissions.evaluate("web_fetch", %{"url" => "https://example.com"}, agent, %{})
+    end
+
+    test "quick lowers the effort for the request only" do
+      agent = assistant_agent("quick")
+      assert assistant_request(agent)["effort"] == "low"
+      assert agent["effort"] == "medium"
+      assert agent["executionMode"] == "accept-edits"
+    end
+
+    test "capabilities list the three profiles within the harness ceiling" do
+      modes = Defaults.capabilities(Assistant)["sessionModes"]
+      assert modes["currentModeId"] == "assist"
+      assert Enum.map(modes["availableModes"], & &1["id"]) == ["assist", "quick", "research"]
+    end
+
+    test "leaving research for assist asks the human" do
+      {:ok, research} = Assistant.agent_defaults() |> Profiles.select("research")
+      conv = Storage.create_conversation!(agent: research)
+
+      assert %{"is_error" => true, "output" => output} =
+               Profiles.execute_tool("switch_mode", %{"mode" => "assist"}, %{
+                 conversation_id: conv.id
+               })
+
+      assert output =~ "unchanged"
+    end
+  end
 end
