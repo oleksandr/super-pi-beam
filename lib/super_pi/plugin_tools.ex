@@ -5,7 +5,7 @@ defmodule SuperPi.PluginTools do
   Administrative status is read from the trusted declaration, never from client-supplied specs.
   """
 
-  alias SuperPi.Tools
+  alias SuperPi.BuiltinTools
 
   def declare(extensions, agent) do
     previous_names = agent["pluginToolNames"] || []
@@ -45,7 +45,7 @@ defmodule SuperPi.PluginTools do
       name = spec["name"]
       owner = Enum.find_value(owned, fn {mod, names} -> name in names && inspect(mod) end)
 
-      if Tools.builtin_tool?(name) or
+      if BuiltinTools.builtin?(name) or
            Enum.any?(
              loadout,
              # An identical entry is a snapshot from before `pluginToolNames` existed.

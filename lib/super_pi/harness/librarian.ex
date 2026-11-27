@@ -9,6 +9,9 @@ defmodule SuperPi.Harness.Librarian do
   - `Web`: fetches pages to ingest.
   - `Rules`, `Skills`, `Todo`, `Permissions`, `ProtectedPaths`, `TranscriptLogger`.
 
+  It does not compose `SuperPi.Plugins.Profiles`. No human is present to approve a profile switch,
+  so a switch to wider permissions could never be granted.
+
   The loadout has no `bash`: a knowledge manager does not need a shell. The workspace roots come
   from `config :super_pi, :knowledge_paths`, else the usual workspace paths.
 

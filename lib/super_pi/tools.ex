@@ -17,6 +17,7 @@ defmodule SuperPi.Tools do
   - `:hidden` — Internal/disabled tool.
   """
 
+  alias SuperPi.BuiltinTools
   alias SuperPi.Env.Workspace
 
   @catalog_ets :super_pi_tool_catalog
@@ -24,36 +25,6 @@ defmodule SuperPi.Tools do
   @type exposure :: :direct | :model_only | :codemode | :deferred | :hidden
 
   @effects ~w(read fs_write exec net_read net_write state_write)
-
-  # Effects of the built-in tools and of aliases that a model may call.
-  @builtin_effects %{
-    "read" => ["read"],
-    "read_file" => ["read"],
-    "grep" => ["read"],
-    "search_files" => ["read"],
-    "find" => ["read"],
-    "find_files" => ["read"],
-    "ls" => ["read"],
-    "list_dir" => ["read"],
-    "list_directory" => ["read"],
-    "tool_search" => ["read"],
-    "artifact_put" => ["state_write"],
-    "artifact_get" => ["read"],
-    "artifact_list" => ["read"],
-    "write" => ["fs_write"],
-    "write_file" => ["fs_write"],
-    "edit" => ["fs_write"],
-    "edit_file" => ["fs_write"],
-    "bash" => ["exec"],
-    "sh" => ["exec"],
-    "terminal" => ["exec"],
-    "run_command" => ["exec"],
-    "exec" => ["exec"]
-  }
-
-  @doc "True for a built-in tool or alias a plugin must not redeclare."
-  @spec builtin_tool?(String.t()) :: boolean()
-  def builtin_tool?(name), do: Map.has_key?(@builtin_effects, name)
 
   @doc "The effect vocabulary: `read`, `fs_write`, `exec`, `net_read`, `net_write`, `state_write`."
   @spec effect_vocabulary() :: [String.t()]
@@ -92,7 +63,7 @@ defmodule SuperPi.Tools do
         _ -> nil
       end
 
-    from_plugin || from_cfg || from_catalog(tool_name) || Map.get(@builtin_effects, tool_name)
+    from_plugin || from_cfg || from_catalog(tool_name) || BuiltinTools.effects(tool_name)
   end
 
   defp from_catalog(tool_name) do
