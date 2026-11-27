@@ -230,4 +230,37 @@ defmodule SuperPi.PrReviewFindingsTest do
       end
     end
   end
+
+  describe "remote ceiling" do
+    test "a remote session cannot select a mode above remote_max_mode" do
+      agent =
+        [mode: "plan"]
+        |> SuperPi.Harness.Code.agent_defaults()
+        |> SuperPi.Plugins.Permissions.apply_remote_mode(nil)
+
+      assert agent["maxExecutionMode"] == SuperPi.Plugins.Permissions.remote_mode("auto")
+      assert {:error, _} = Profiles.select(Profiles.refresh(agent), "auto")
+    end
+
+    test "a client cannot send its own maxExecutionMode" do
+      sanitized =
+        SuperPi.Plugins.Permissions.sanitize_remote_agent(%{"maxExecutionMode" => "auto"})
+
+      refute Map.has_key?(sanitized, "maxExecutionMode")
+    end
+  end
+
+  describe "built-in harness capabilities" do
+    for harness <- [
+          SuperPi.Harness.Code,
+          SuperPi.Harness.Assistant,
+          SuperPi.Harness.Librarian,
+          SuperPi.Harness.Planner
+        ] do
+      test "#{inspect(harness)} lists session modes without raising" do
+        caps = Defaults.capabilities(unquote(harness))
+        assert %{"availableModes" => [_ | _], "currentModeId" => _} = caps["sessionModes"]
+      end
+    end
+  end
 end

@@ -110,6 +110,7 @@ defmodule SuperPi.Plugins.Permissions do
     "workspaceApprovalScope",
     "approvedWorkspacePaths",
     "dangerouslySkipPermissions",
+    "maxExecutionMode",
     "settingsOverride",
     "workspacePaths",
     "appDataDir",
@@ -145,13 +146,28 @@ defmodule SuperPi.Plugins.Permissions do
   end
 
   @doc """
-  Sets `executionMode` in `agent_cfg` for a remote caller.
+  Sets `executionMode` in `agent_cfg` for a remote caller and limits `maxExecutionMode` to the
+  remote ceiling.
 
   With `requested` of `nil`, the harness default is limited to the ceiling. A harness default
   that is not a permission mode (for example `"interactive"`) is left as it is.
   """
   @spec apply_remote_mode(map(), term()) :: map()
   def apply_remote_mode(agent_cfg, requested) when is_map(agent_cfg) do
+    agent_cfg |> limit_ceiling() |> put_remote_mode(requested)
+  end
+
+  # `/mode` and `switch_mode` stop at `maxExecutionMode`, so a remote session needs the remote ceiling there.
+  defp limit_ceiling(agent_cfg) do
+    remote = remote_mode("auto")
+    current = Map.get(agent_cfg, "maxExecutionMode")
+
+    if normalize_mode(current) != nil and rank_of(current) <= rank_of(remote),
+      do: agent_cfg,
+      else: Map.put(agent_cfg, "maxExecutionMode", remote)
+  end
+
+  defp put_remote_mode(agent_cfg, requested) do
     cond do
       normalize_mode(requested) != nil ->
         Map.put(agent_cfg, "executionMode", remote_mode(requested))
