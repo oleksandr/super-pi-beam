@@ -240,9 +240,29 @@ defmodule SuperPi.Extension do
     if length(providers) > 1,
       do: raise(ArgumentError, "A harness must compose only one session-mode provider")
 
+    validate_commands!(extensions)
+
     agent
     |> Map.put("modeProviders", providers)
     |> then(&SuperPi.PluginTools.declare(extensions, &1))
+  end
+
+  # Fail at build time, not on the first `/command` a user types.
+  defp validate_commands!(extensions) do
+    owners =
+      for ext <- extensions,
+          {mod, _} = unpack_ext(ext),
+          function_exported?(mod, :commands, 0),
+          command <- mod.commands(),
+          do: {command, inspect(mod)}
+
+    for {command, entries} <- Enum.group_by(owners, &elem(&1, 0), &elem(&1, 1)),
+        length(entries) > 1 do
+      raise ArgumentError,
+            "Plugins #{Enum.join(entries, ", ")} both claim /#{command}"
+    end
+
+    :ok
   end
 
   # Lifecycle effects bypass the tool permission gate, so disable mutating hooks in read-only modes.

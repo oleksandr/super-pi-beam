@@ -329,7 +329,8 @@ defmodule SuperPi.Plugins.Permissions do
       tool_name in permission_list(settings, "denyTools") ->
         {:block, "Tool `#{tool_name}` is blocked by `permissions.denyTools`."}
 
-      policy[:administrative] == true ->
+      # `PluginTools.declare/2` already limits these tools to `state_write`; check it again here.
+      policy[:administrative] == true and effects == ["state_write"] ->
         :allow
 
       skip_perms? ->

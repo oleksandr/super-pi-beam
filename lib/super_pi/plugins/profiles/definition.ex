@@ -60,7 +60,7 @@ defmodule SuperPi.Plugins.Profiles.Definition do
         "id" => Path.basename(path, ".md"),
         "name" => fields["name"],
         "description" => fields["description"],
-        "model" => fields["model"],
+        "model" => model_id(fields["model"]),
         "effort" => fields["effort"],
         "execution_mode" => fields["execution_mode"] || "plan",
         "tools" => tools,
@@ -71,6 +71,15 @@ defmodule SuperPi.Plugins.Profiles.Definition do
       _ -> nil
     end
   end
+
+  # Claude Code agent files use `inherit` and family aliases, which a provider rejects as model ids.
+  defp model_id(model) when is_binary(model) do
+    if String.downcase(String.trim(model)) in ["", "inherit", "sonnet", "opus", "haiku"],
+      do: nil,
+      else: model
+  end
+
+  defp model_id(model), do: model
 
   # Deliberately a common subset, not a YAML evaluator. No tags, aliases or executable values.
   defp parse_header(header) do

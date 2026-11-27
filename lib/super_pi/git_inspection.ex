@@ -1,7 +1,8 @@
 defmodule SuperPi.GitInspection do
   @moduledoc "Read-only Git inspection with literal arguments and disabled external helpers."
 
-  @common ~w(--no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false)
+  # `gpg.*.program` is read from the repository config. `%G?` in a format would run it.
+  @common ~w(--no-pager --no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c log.showSignature=false -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false -c gpg.ssh.program=false)
   @status ~w(-s --short -b --branch --show-stash --porcelain -z --null --ignored --untracked-files)
   @diff ~w(-p --patch --stat --numstat --shortstat --name-only --name-status --summary --cached --staged --check --raw --no-renames --no-color --color=never --word-diff --word-diff=plain --word-diff=porcelain --ignore-space-change --ignore-all-space --ignore-blank-lines)
   @log ~w(--oneline --stat --numstat --shortstat --name-only --name-status --summary --graph --decorate --no-decorate --all --branches --tags --remotes --first-parent --no-merges --merges --reverse --date-order --topo-order --follow -p --patch --no-color --color=never)
@@ -99,14 +100,27 @@ defmodule SuperPi.GitInspection do
           arg in @diff or Regex.match?(~r/\A(?:-U\d+|--unified=\d+)\z/, arg) or revision?(arg)
 
         "log" ->
-          arg in @log or
-            Regex.match?(
-              ~r/\A(?:-\d+|--(?:max-count|skip)=\d+|--(?:format|pretty|since|until|author|grep)=.+)\z/,
-              arg
-            ) or revision?(arg)
+          arg in @log or log_option?(arg) or revision?(arg)
       end
 
     allowed and valid_args?(operation, rest)
+  end
+
+  # `%G` placeholders (signature status, signer, key) verify signatures through an external program.
+  defp log_option?(arg) do
+    cond do
+      Regex.match?(
+        ~r/\A(?:-\d+|--(?:max-count|skip)=\d+|--(?:since|until|author|grep)=.+)\z/,
+        arg
+      ) ->
+        true
+
+      Regex.match?(~r/\A--(?:format|pretty)=.+\z/, arg) ->
+        not String.contains?(arg, "%G")
+
+      true ->
+        false
+    end
   end
 
   defp revision?(arg), do: Regex.match?(~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.\/@^~:-]*\z/, arg)

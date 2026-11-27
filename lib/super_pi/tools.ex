@@ -51,6 +51,10 @@ defmodule SuperPi.Tools do
     "exec" => ["exec"]
   }
 
+  @doc "True for a built-in tool or alias a plugin must not redeclare."
+  @spec builtin_tool?(String.t()) :: boolean()
+  def builtin_tool?(name), do: Map.has_key?(@builtin_effects, name)
+
   @doc "The effect vocabulary: `read`, `fs_write`, `exec`, `net_read`, `net_write`, `state_write`."
   @spec effect_vocabulary() :: [String.t()]
   def effect_vocabulary, do: @effects

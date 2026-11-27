@@ -292,13 +292,13 @@ defmodule SuperPi.Conversation.Machine do
   end
 
   def handle_event(:internal, :reconcile, :recovering, data) do
-    agent = Doc.snapshot("conversation", data.conversation_id, "pi.agent") || %{}
-    configured = Extension.configure_agent(data.extensions, agent)
-    if configured != agent, do: Storage.configure_agent!(data.conversation_id, configured)
-
     # MCP servers start here, not in `init/1`: `init` runs inside the supervisor's start call, and
     # a slow server would block every other machine start. The first request still waits for it.
     try do
+      agent = Doc.snapshot("conversation", data.conversation_id, "pi.agent") || %{}
+      configured = Extension.configure_agent(data.extensions, agent)
+      if configured != agent, do: Storage.configure_agent!(data.conversation_id, configured)
+
       data = maybe_start_mcp(data)
       _reconciled = TaskEngine.reconcile_on_open!(data.conversation_id)
       # Scratch directories left by tasks that ended while no machine ran (a crash, a failover).

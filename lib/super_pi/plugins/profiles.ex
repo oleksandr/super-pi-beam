@@ -30,7 +30,7 @@ defmodule SuperPi.Plugins.Profiles do
       %{
         "currentModeId" => agent["profile"],
         "availableModes" =>
-          Enum.map(available(refresh(agent)), fn profile ->
+          Enum.map(available(listed(agent)), fn profile ->
             Map.take(profile, ["id", "name", "description"])
             |> Map.put("executionMode", profile["execution_mode"])
           end)
@@ -57,15 +57,18 @@ defmodule SuperPi.Plugins.Profiles do
   def configure_agent(agent, ctx) do
     opts = ctx.config
 
+    # A stored agent without Profiles config predates it. A fresh build always has `initial_options`.
     legacy_mode =
-      if is_binary(agent["harness"]) and not supported?(agent), do: agent["executionMode"]
+      if not supported?(agent) and not Map.has_key?(ctx, :initial_options),
+        do: agent["executionMode"]
 
     config =
       agent["profilesConfig"] ||
         %{
           "profiles" => normalize_profiles!(Keyword.fetch!(opts, :profiles)),
           "default" => if(opts[:default], do: to_string(opts[:default])),
-          "discover" => opts[:discover] != false
+          "discover" =>
+            opts[:discover] != false and get_in(ctx, [:initial_options, :discover]) != false
         }
 
     agent = agent |> Map.put("profilesConfig", config) |> refresh()
@@ -123,6 +126,9 @@ defmodule SuperPi.Plugins.Profiles do
 
   defp normalize_profiles!(_),
     do: raise(ArgumentError, "Profiles requires a list of profile maps")
+
+  # Listing reads the profiles stored by the last `refresh/1`; only configure and select scan disk.
+  defp listed(agent), do: Map.put_new(agent, "profiles", agent["profilesConfig"]["profiles"])
 
   def refresh(agent) do
     if supported?(agent) do
@@ -328,13 +334,14 @@ defmodule SuperPi.Plugins.Profiles do
 
   defp approve_switch(agent, target, args, ctx, settings) do
     if ExecutionMode.rank_of(target["executionMode"]) >
-         ExecutionMode.rank_of(agent["executionMode"]) do
+         ExecutionMode.rank_of(agent["executionMode"]) or
+         broader_tools?(get_in(agent, ["toolPolicy", "tools"]), target["toolPolicy"]["tools"]) do
       fields = %{
         "tool_name" => "switch_mode",
         "arguments" => args,
         "risk" => "high",
         "reason" =>
-          "Switch to #{target["profile"]} (#{target["executionMode"]})?\n\n#{args["plan"] || "No plan supplied."}",
+          "Switch to #{target["profile"]} (#{target["executionMode"]}, more permissions or tools)?\n\n#{args["plan"] || "No plan supplied."}",
         "options" => [
           %{"option_id" => "allow_once", "kind" => "allow_once", "name" => "Approve switch"},
           %{
@@ -355,6 +362,16 @@ defmodule SuperPi.Plugins.Profiles do
       :ok
     end
   end
+
+  # True when `target` offers a tool that `current` does not. A missing filter means all tools.
+  defp broader_tools?(current, target), do: not subset?(target || "all", current || "all")
+
+  defp subset?(_, "all"), do: true
+  defp subset?("all", _), do: false
+  defp subset?(%{"only" => a}, %{"only" => b}), do: a -- b == []
+  defp subset?(%{"only" => a}, %{"except" => b}), do: Enum.all?(a, &(&1 not in b))
+  defp subset?(%{"except" => _}, %{"only" => _}), do: false
+  defp subset?(%{"except" => a}, %{"except" => b}), do: b -- a == []
 
   defp error(message), do: %{"is_error" => true, "output" => message, "details" => %{}}
 end

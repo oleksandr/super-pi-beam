@@ -5,6 +5,8 @@ defmodule SuperPi.PluginTools do
   Administrative status is read from the trusted declaration, never from client-supplied specs.
   """
 
+  alias SuperPi.Tools
+
   def declare(extensions, agent) do
     previous_names = agent["pluginToolNames"] || []
 
@@ -23,12 +25,46 @@ defmodule SuperPi.PluginTools do
     if length(names) != length(Enum.uniq(names)),
       do: raise(ArgumentError, "Duplicate plugin tool declaration")
 
+    validate!(agent, agent["tools"] || [], specs, previous_names)
+
     agent
     |> Map.put("pluginToolNames", names)
     |> Map.put(
       "tools",
       Enum.reject(agent["tools"] || [], &(&1["name"] in (names ++ previous_names))) ++ specs
     )
+  end
+
+  # A plugin tool must not shadow a loadout or built-in tool, and an administrative tool bypasses
+  # the permission gate, so it may only change Super-Pi state.
+  defp validate!(agent, loadout, specs, previous_names) do
+    owned =
+      Map.new(modules(agent), fn mod -> {mod, Enum.map(mod.tools(agent), & &1["name"])} end)
+
+    for spec <- specs do
+      name = spec["name"]
+      owner = Enum.find_value(owned, fn {mod, names} -> name in names && inspect(mod) end)
+
+      if Tools.builtin_tool?(name) or
+           Enum.any?(
+             loadout,
+             # An identical entry is a snapshot from before `pluginToolNames` existed.
+             &(&1["name"] == name and name not in previous_names and &1 != spec)
+           ) do
+        raise ArgumentError,
+              "Plugin #{owner} declares tool `#{name}`, which is already a core or loadout tool"
+      end
+
+      if spec["administrative"] == true and not state_write_only?(spec) do
+        raise ArgumentError,
+              "Plugin #{owner} declares administrative tool `#{name}`; " <>
+                "administrative tools must declare only the `state_write` effect and no capabilities"
+      end
+    end
+  end
+
+  defp state_write_only?(spec) do
+    spec["effects"] == ["state_write"] and spec["capabilities"] in [nil, []]
   end
 
   def declaration(name, agent) do
