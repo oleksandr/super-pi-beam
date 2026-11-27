@@ -14,7 +14,8 @@ defmodule SuperPi.MixProject do
       aliases: aliases(),
       deps: deps(),
       dialyzer: dialyzer(),
-      description: "Durable, crash-resilient general-purpose agent framework for Elixir and the BEAM.",
+      description:
+        "Durable, crash-resilient general-purpose agent framework for Elixir and the BEAM.",
       package: package(),
       docs: docs(),
       homepage_url: @source_url,
