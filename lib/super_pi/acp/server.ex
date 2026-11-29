@@ -222,7 +222,7 @@ defmodule SuperPi.ACP.Server do
         "promptCapabilities" => %{"image" => false, "audio" => false, "embeddedContext" => true},
         "mcpCapabilities" => %{"http" => true, "sse" => true}
       },
-      "agentInfo" => %{"name" => "super-pi", "title" => "Super-Pi-BEAM", "version" => "0.1.0"},
+      "agentInfo" => %{"name" => "super-pi", "title" => "Super-Pi-BEAM", "version" => "0.2.0"},
       "authMethods" => auth_methods(),
       "_meta" => %{
         "superPi" => %{"harnesses" => Enum.map(Harness.list(), &Harness.capabilities/1)}

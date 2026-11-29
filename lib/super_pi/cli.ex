@@ -274,7 +274,7 @@ defmodule SuperPi.CLI do
         execute_session(flags, [], Keyword.put(opts, :chat, true))
 
       {:subcommand, "changelog", _rest, _flags} ->
-        {0, "Super-Pi-BEAM v0.1.0 (OTP 28 / Elixir 1.20)"}
+        {0, "Super-Pi-BEAM v0.2.0 (OTP 28 / Elixir 1.20)"}
 
       {:run, %{help: true}, _pos} ->
         {0, help_text()}

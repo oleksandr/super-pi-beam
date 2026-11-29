@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+### Added
+- **Composable Profiles, Coding Workflows & Multi-Root Workspaces**:
+  - Decoupled composable profiles and coding workflow modes from harness core, with `Assistant` composing `Profiles` as a non-coding example.
+  - Chat approvals, multi-root workspace support, and `git_inspect` permission namespacing.
+  - Richer AG-UI terminal client example and interface overview in README.
+- **Durable Invariant Checker & Runtime Seams**:
+  - `SuperPi.Durable` invariant checker, test helper, and optional Oban verification job.
+  - Injectable `Clock`, `Id`, `CommandRunner`, and `Membership` seams for deterministic testing and runtime overrides.
+- **Host Testing Kit (`SuperPi.Testing`)**:
+  - Public `HarnessCase` test kit under `lib/super_pi/testing` with event/span capture helpers, fake LLM wire-format fault server, ledger tool, and contract/fault-injection/cluster-fault test tiers.
+
+### Changed
+- **Performance**:
+  - Removed artificial machine startup sleep, bounded event subscribers, and pruned unnecessary context reads.
+  - `DeferredFlusher` skips empty flushes and drains only the committing conversation.
+
+### Fixed
+- **Durability, Machine & Cluster Reliability**:
+  - Fenced task writes with database-time leases, made submissions idempotent with deadlines and single-transaction turn placement, and resumed sleeping backoff turns after node loss.
+  - Isolated extension hook failures, moved conversation machines to their own supervision subtree, ran blocking hooks outside the machine process, and deferred writes during tool calls.
+  - Settled lost subagent child turns safely, guarded rollbacks and sequence checks, placed each conversation on a single cluster node with bounded `start_child`, and re-armed backoff wakes.
+  - Added transient AI provider retries with jittered backoff and call deadlines.
+- **Security & Isolation**:
+  - Refused `git_inspect` reads outside the work tree and neutralised git filter drivers.
+  - Namespaced `git_inspect` and `bash` approvals, kept trusted folders out of discovery, refused undeclared profile modes, gated discovered profiles, and capped remote session attachment modes.
+  - Ignored dead askers when answering pending UI requests and broke compile-time dependency cycles via `PluginTools`.
+
 ## [0.1.0] - 2026-11-05
 
 ### Added

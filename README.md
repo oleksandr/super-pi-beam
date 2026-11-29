@@ -49,7 +49,7 @@ Add `super_pi` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:super_pi, "~> 0.1.0"}
+    {:super_pi, "~> 0.2.0"}
   ]
 end
 ```
