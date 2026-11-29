@@ -48,6 +48,7 @@ defmodule SuperPi.Plugins.ProtectedPaths do
     "search_files",
     "ls",
     "find",
+    "git_inspect",
     "bash",
     "sh",
     "terminal",
@@ -67,6 +68,9 @@ defmodule SuperPi.Plugins.ProtectedPaths do
           Map.get(args, :cmd)
 
       cond do
+        tool_name == "git_inspect" ->
+          check_git_inspect(args, config)
+
         is_binary(cmd) and cmd != "" ->
           check_command(tool_name, cmd, config)
 
@@ -80,6 +84,33 @@ defmodule SuperPi.Plugins.ProtectedPaths do
       end
     else
       :allow
+    end
+  end
+
+  # `git_inspect` takes revisions and paths as literal arguments, so each argument is a path
+  # candidate. `rev:path` is split at the colon because the patterns anchor on `/` or word edges.
+  defp check_git_inspect(args, config) do
+    words = Map.get(args, "args") || Map.get(args, :args)
+    words = if is_list(words), do: Enum.filter(words, &is_binary/1), else: []
+
+    dir =
+      Enum.find_value(["cd", "dir", "cwd"], fn key ->
+        case Map.get(args, key) do
+          dir when is_binary(dir) and dir != "" -> dir
+          _ -> nil
+        end
+      end)
+
+    candidates = Enum.flat_map(words ++ List.wrap(dir), &[&1 | String.split(&1, ":")])
+
+    case Enum.find(candidates, &is_protected?(&1, config)) do
+      nil ->
+        :allow
+
+      path ->
+        Logger.warning("[ProtectedPaths] Blocked git_inspect argument referencing: #{path}")
+
+        {:block, "Access denied by SuperPi.Plugins.ProtectedPaths: path '#{path}' is protected."}
     end
   end
 

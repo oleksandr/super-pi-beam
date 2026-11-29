@@ -11,7 +11,7 @@ defmodule SuperPi.GitInspection do
     %{
       "name" => "git_inspect",
       "description" =>
-        "Inspect Git status, log or diff without edits or shell execution. Use in Plan for code review. Command-prefix approvals apply (git status, git log, git diff); request_command_approval can approve all three together. Only read-only flags are supported; external diff/textconv helpers and pagers are disabled.",
+        "Inspect Git status, log or diff without edits or shell execution. Use in Plan for code review. Command-prefix approvals apply (git status, git log, git diff); request_command_approval can approve all three together. Only read-only flags are supported; external diff/textconv helpers, filter drivers and pagers are disabled. Words before `--` must be revisions that exist (a, a..b, a...b, rev:path); pass file paths after `--`, relative to the repository.",
       "effects" => ["read"],
       "parameters" => %{
         "type" => "object",
@@ -47,7 +47,7 @@ defmodule SuperPi.GitInspection do
       {:ok, ["git", operation | words]}
     else
       {:error,
-       "git_inspect supports only read-only status/log/diff arguments. No output files, external helpers, shell syntax or --no-index."}
+       "git_inspect supports only read-only status/log/diff arguments. No output files, external helpers, shell syntax or --no-index. Revisions must not contain '..' path segments or start with '/'. Pass file paths after '--'."}
     end
   end
 
@@ -59,10 +59,17 @@ defmodule SuperPi.GitInspection do
   end
 
   def execute(args, env, cd) do
-    with {:ok, ["git", operation | words]} <- argv(args) do
+    with {:ok, ["git", operation | words]} <- argv(args),
+         {options, paths} = split_paths(words),
+         :ok <- require_work_tree(operation, env, cd),
+         :ok <- resolve_revisions(operation, options, env, cd),
+         {:ok, overrides} <- filter_overrides(operation, env, cd) do
       protections = if operation == "status", do: [], else: ["--no-ext-diff", "--no-textconv"]
+      # An explicit `--` makes every later word a path, so git never guesses between a revision
+      # and a file (the guess is how `diff a b` fell back to `--no-index`).
+      argv = @common ++ overrides ++ [operation] ++ protections ++ options ++ ["--" | paths]
 
-      case env.exec_command("git", @common ++ [operation] ++ protections ++ words, cd: cd) do
+      case env.exec_command("git", argv, cd: cd) do
         {:ok, %{exit_code: code, output: output, spilled_path: spilled}} ->
           %{
             "is_error" => code != 0,
@@ -76,6 +83,127 @@ defmodule SuperPi.GitInspection do
       end
     else
       {:error, reason} -> error(reason)
+    end
+  end
+
+  defp split_paths(words) do
+    case Enum.split_while(words, &(&1 != "--")) do
+      {options, ["--" | paths]} -> {options, paths}
+      {options, []} -> {options, []}
+    end
+  end
+
+  # Outside a repository `git diff a b` compares two files on disk (implicit `--no-index`).
+  defp require_work_tree("diff", env, cd) do
+    case git(env, cd, ["rev-parse", "--is-inside-work-tree"]) do
+      {:ok, 0, output} ->
+        if String.trim(output) == "true", do: :ok, else: not_in_work_tree()
+
+      _ ->
+        not_in_work_tree()
+    end
+  end
+
+  defp require_work_tree(_, _, _), do: :ok
+
+  defp not_in_work_tree, do: {:error, "git_inspect diff needs a Git work tree."}
+
+  defp resolve_revisions("status", _, _, _), do: :ok
+
+  defp resolve_revisions(operation, options, env, cd) do
+    options
+    |> revision_args(operation)
+    |> Enum.flat_map(&revision_targets/1)
+    |> Enum.reduce_while(:ok, fn target, :ok ->
+      case git(env, cd, ["rev-parse", "--verify", "--quiet", "--end-of-options", target]) do
+        {:ok, 0, _} ->
+          {:cont, :ok}
+
+        _ ->
+          {:halt,
+           {:error,
+            "git_inspect: '#{target}' is not a revision in this repository. Pass file paths after '--'."}}
+      end
+    end)
+  end
+
+  # The non-flag words before `--`, skipping the numbers that belong to `-n`, `--skip` and
+  # `--max-count`.
+  defp revision_args(options, operation), do: revision_args(options, operation, [])
+  defp revision_args([], _, acc), do: Enum.reverse(acc)
+
+  defp revision_args([flag, _n | rest], "log", acc) when flag in ["-n", "--max-count", "--skip"],
+    do: revision_args(rest, "log", acc)
+
+  defp revision_args(["-" <> _ | rest], operation, acc), do: revision_args(rest, operation, acc)
+
+  defp revision_args([arg | rest], operation, acc),
+    do: revision_args(rest, operation, [arg | acc])
+
+  # `a..b` and `a...b` name two revisions (an empty side means HEAD). `rev:path` names one object.
+  defp revision_targets(arg) do
+    if String.contains?(arg, ":") do
+      [arg]
+    else
+      arg
+      |> String.split(["...", ".."])
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map(&(&1 <> "^{object}"))
+    end
+  end
+
+  # `git config` merges system, global, local and included files. A `clean` or `process` driver
+  # runs a program whenever `status` or `diff` hashes a work-tree file. Emptying both disables
+  # it, and `required=false` stops git from failing the command because the driver is gone.
+  defp filter_overrides(operation, env, cd) when operation in ["status", "diff"] do
+    case git(env, cd, ["config", "--null", "--get-regexp", "^filter\\."]) do
+      {:ok, 1, _} ->
+        {:ok, []}
+
+      {:ok, 0, output} ->
+        output
+        |> String.split(<<0>>, trim: true)
+        |> Enum.flat_map(&driver_name/1)
+        |> Enum.uniq()
+        |> Enum.reduce_while({:ok, []}, fn name, {:ok, acc} ->
+          if String.contains?(name, ["=", "\n", <<0>>]) do
+            {:halt,
+             {:error,
+              "git_inspect cannot disable the filter driver '#{name}' (unsupported name). Remove it from the Git config."}}
+          else
+            flags =
+              Enum.flat_map(~w(clean process), &["-c", "filter.#{name}.#{&1}="]) ++
+                ["-c", "filter.#{name}.required=false"]
+
+            {:cont, {:ok, acc ++ flags}}
+          end
+        end)
+
+      _ ->
+        {:error, "git_inspect could not read the Git filter configuration."}
+    end
+  end
+
+  defp filter_overrides(_, _, _), do: {:ok, []}
+
+  # Entries look like `filter.<name>.<variable>\n<value>`. The name may contain dots.
+  defp driver_name(entry) do
+    [key | _] = String.split(entry, "\n", parts: 2)
+
+    with "filter." <> rest <- key,
+         [variable | reversed_name] when variable in ["clean", "process"] <-
+           rest |> String.split(".") |> Enum.reverse(),
+         name when name != "" <- reversed_name |> Enum.reverse() |> Enum.join(".") do
+      [name]
+    else
+      _ -> []
+    end
+  end
+
+  defp git(env, cd, args) do
+    case env.exec_command("git", @common ++ args, cd: cd) do
+      {:ok, %{exit_code: code, output: output}} -> {:ok, code, output}
+      other -> {:error, other}
     end
   end
 
@@ -123,7 +251,31 @@ defmodule SuperPi.GitInspection do
     end
   end
 
-  defp revision?(arg), do: Regex.match?(~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.\/@^~:-]*\z/, arg)
+  # Refuses path-like text that git would read as a file: `..` segments, a leading `/` and
+  # `rev:path` with a parent or absolute path. `a..b` and `a...b` are ranges of two revisions.
+  @revision ~r/\A[a-zA-Z0-9_][a-zA-Z0-9_.\/@^~-]*\z/
+
+  defp revision?(arg) do
+    case String.split(arg, ":", parts: 2) do
+      [rev, path] ->
+        plain_revision?(rev) and safe_path?(path)
+
+      [range] ->
+        case String.split(range, ["...", ".."]) do
+          [one] ->
+            plain_revision?(one)
+
+          [a, b] ->
+            Enum.all?([a, b], &(&1 == "" or plain_revision?(&1))) and range != ".." and
+              range != "..."
+
+          _ ->
+            false
+        end
+    end
+  end
+
+  defp plain_revision?(rev), do: Regex.match?(@revision, rev) and not String.contains?(rev, "..")
 
   defp safe_path?(path),
     do:
