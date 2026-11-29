@@ -20,7 +20,10 @@ defmodule SuperPi.Testing.Contracts.Provider do
   - text deltas become one `{:text, text}`,
   - tool call deltas become one `{:tool_call, id, name, arguments}` per call id,
   - `:done` becomes `{:done, content, usage}`,
-  - a retry is `{:retry_after, ms}`,
+  - a retry is `{:retry_after, ms}`. The test run has no jitter (`SuperPi.Testing.Id.random/0`
+    returns the top of its range without an installation), so a retry without a `retry-after`
+    header waits the ceiling of the first backoff, 2 s. A `retry-after` header sets the minimum,
+    so 7 s stays 7 s,
   - an error is `{:error, class}`, where `class` is `{:http, status}`, `:transport` or
     `:stream_error`.
 
@@ -39,15 +42,13 @@ defmodule SuperPi.Testing.Contracts.Provider do
 
   | Exception | Provider | Fixture |
   |---|---|---|
-  | `gemini_ignores_retry_after` | Gemini | `rate_limited` |
-  | `gemini_no_5xx_retry` | Gemini | `overloaded` |
-  | `gemini_stream_error_not_retryable` | Gemini | `stream_error` |
   | `mock_echo_only` | Mock | every fixture |
 
-  The fixtures `server_error` and `stream_drop` pin the current behaviour of all providers: an
-  HTTP 500 and a connection that drops in the middle of a stream are errors, and nothing retries
-  them (R7, `docs/plans/harness-hardening.md` section 7.5). The task that adds the retry changes
-  these two values.
+  The Gemini exceptions of the first suite are gone. Gemini follows `SuperPi.AI.Retry` like the
+  other providers: it honors `retry-after`, retries 5xx statuses, and retries a retryable error
+  event inside the stream (R7, `docs/plans/harness-hardening.md` section 7.5). The fixtures
+  `server_error` and `stream_drop` are retries for every provider: an HTTP 500 and a connection
+  that drops in the middle of a stream.
 
   ## Mock
 
@@ -174,7 +175,7 @@ defmodule SuperPi.Testing.Contracts.Provider do
       server_error: %{
         turns: [[{:status, 500, message: "upstream failure"}]],
         events: [],
-        result: {:error, {:http, 500}},
+        result: {:retry_after, 2_000},
         requests: 1
       },
       stream_error: %{
@@ -186,7 +187,7 @@ defmodule SuperPi.Testing.Contracts.Provider do
       stream_drop: %{
         turns: [[{:text, "part"}, :drop]],
         events: [:start, {:text, "part"}],
-        result: {:error, :transport},
+        result: {:retry_after, 2_000},
         requests: 1
       },
       truncated: %{
@@ -225,28 +226,6 @@ defmodule SuperPi.Testing.Contracts.Provider do
   @spec exceptions() :: [map()]
   def exceptions do
     [
-      %{
-        name: :gemini_ignores_retry_after,
-        providers: [:gemini],
-        expected: %{rate_limited: {[], {:retry_after, 2_000}}},
-        reason:
-          "The Gemini client does not read the retry-after header. It waits a fixed 2 s " <>
-            "where Anthropic and OpenAI wait the 7 s that the server asked for."
-      },
-      %{
-        name: :gemini_no_5xx_retry,
-        providers: [:gemini],
-        expected: %{overloaded: {[], {:error, {:http, 529}}}},
-        reason: "The Gemini client retries only 429. A 5xx status, here 529, is an error."
-      },
-      %{
-        name: :gemini_stream_error_not_retryable,
-        providers: [:gemini],
-        expected: %{stream_error: {@stream_error_events, {:error, :stream_error}}},
-        reason:
-          "The Gemini stream normalizer does not mark an error event as retryable, " <>
-            "so an overloaded error inside the stream fails the call."
-      },
       %{
         name: :mock_echo_only,
         providers: [:mock],

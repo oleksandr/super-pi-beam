@@ -9,7 +9,7 @@ defmodule SuperPi.AI.GeminiClient do
   - Automatically translates tool calls and results between SuperPi standard messages and Gemini `parts`.
   """
 
-  alias SuperPi.AI.StreamNormalizer
+  alias SuperPi.AI.{Retry, StreamNormalizer}
 
   @default_gemini_model "gemini-3-flash-preview"
   @api_base "https://generativelanguage.googleapis.com/v1beta/models"
@@ -63,6 +63,7 @@ defmodule SuperPi.AI.GeminiClient do
       key ->
         model = normalize_gemini_model(Map.get(payload, :model, @default_gemini_model))
         on_delta = Keyword.get(opts, :on_delta, fn _ev -> :ok end)
+        attempt = Keyword.get(opts, :attempt, 0)
         url = "#{api_base()}/#{model}:streamGenerateContent?alt=sse"
         headers = [{"x-goog-api-key", key}]
         body = build_gemini_body(payload)
@@ -120,11 +121,11 @@ defmodule SuperPi.AI.GeminiClient do
 
             case {error, done} do
               {%{retryable: true}, _} ->
-                {:retry_after, 2_000}
+                {:retry_after, Retry.backoff_ms(attempt)}
 
               # The stream ended before a `finishReason`: the answer may be cut, so retry it.
               {nil, nil} ->
-                {:retry_after, 2_000}
+                {:retry_after, Retry.backoff_ms(attempt)}
 
               {nil, done_payload} ->
                 {:ok,
@@ -140,15 +141,18 @@ defmodule SuperPi.AI.GeminiClient do
                 {:error, err}
             end
 
-          {:ok, %Req.Response{status: 429}} ->
-            {:retry_after, 2_000}
-
           {:ok, %Req.Response{status: status, body: err_body} = resp} ->
-            raw = Req.Response.get_private(resp, :raw_chunks, "")
-            {:error, {:gemini_http_error, status, err_body, raw}}
+            if Retry.retryable_status?(status) do
+              {:retry_after, Retry.backoff_ms(attempt, Retry.retry_after_ms(resp))}
+            else
+              raw = Req.Response.get_private(resp, :raw_chunks, "")
+              {:error, {:gemini_http_error, status, err_body, raw}}
+            end
 
           {:error, exception} ->
-            {:error, exception}
+            if Retry.retryable_transport?(exception),
+              do: {:retry_after, Retry.backoff_ms(attempt)},
+              else: {:error, exception}
         end
     end
   end

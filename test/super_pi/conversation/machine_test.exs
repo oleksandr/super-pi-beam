@@ -681,7 +681,6 @@ defmodule SuperPi.Conversation.MachineTest do
       :ok
     end
 
-    @tag :known_bug
     test "R7: the cap of 3 rate-limit retries survives a machine restart" do
       conv = Storage.create_conversation!(agent: %{"model" => "m"})
       test_pid = self()

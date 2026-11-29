@@ -849,7 +849,18 @@ config :super_pi,
 
 The lists and effort map replace their defaults. Model names use the spelling sent to the gateway, without the optional `openai/` prefix. Responses tools explicitly use `strict: false` to retain optional fields in the existing tool schemas.
 
-Both providers read the stream with `SuperPi.AI.StreamNormalizer`, map text, tool calls and token usage, turn a 429 or 529 into a backoff (`Retry-After`, capped at 60 s), and report the provider's own error message for other failures. They are tested against a local server that replays the documented stream formats (`test/super_pi/ai/anthropic_openai_test.exs`, `provider_turn_test.exs`). The opt-in live tests (`--include live`) require credentials.
+All three providers read the stream with `SuperPi.AI.StreamNormalizer`, map text, tool calls and token usage, retry the failures listed below, and report the provider's own error message for other failures. The Anthropic and OpenAI providers are tested against a local server that replays the documented stream formats (`test/super_pi/ai/anthropic_openai_test.exs`, `provider_turn_test.exs`). The opt-in live tests (`--include live`) require credentials.
+
+#### Retries and the call deadline
+
+`SuperPi.AI.Retry` sets one policy for every provider. These failures retry: HTTP 408, 409, 429, 500, 502, 503, 504 and 529, a refused, reset or closed connection, a timeout, a stream that ends without its terminal event, and a retryable error event inside the stream. Other 4xx statuses fail the turn at once.
+
+- **Backoff.** Retry `n` (from 0) waits a random time from 0 to `min(cap, base * 2^n)` (full jitter). A `Retry-After` header is a minimum. A turn retries 3 times, then fails with `:llm_retries_exhausted`.
+- **The count survives a restart.** The machine stores `llm_retries` in the task state. A machine that stops during a model call counts that call as one more attempt.
+- **Deadline.** `config :super_pi, :llm_call_deadline_ms` (default `600_000`) bounds one model call. `receive_timeout` only bounds the idle time of one read, so a slow stream could run without limit. When the deadline passes, the machine stops the call and ends the turn with an error. The next call gets a new deadline.
+- **Tuning.** `:llm_retry_base_ms` (default `2_000`) and `:llm_retry_cap_ms` (default `60_000`) set the backoff ceiling and its highest value. The cap also limits `Retry-After`.
+
+Jitter comes from `SuperPi.Id.random/0`. A test installs a seed with `SuperPi.Testing.Id.install/2` (use `global: true` when the model call runs outside the test process). A test with no seed gets no jitter: the delay equals its ceiling.
 
 To serve an unsupported or exotic model, implement the `SuperPi.AI.Provider` behaviour and register it first in the list:
 

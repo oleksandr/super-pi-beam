@@ -12,6 +12,10 @@ defmodule SuperPi.AI.Provider do
   `:messages`, `:tools`, and so on) and an `:on_delta` callback. It returns `{:ok, message}`
   or `{:error, reason}`. The message has the shape `%{"role" => "assistant", "content" => [...],
   "usage" => %{...}}`. Call `on_delta` with the events that `SuperPi.AI.StreamNormalizer` emits.
+
+  A failure that is worth a retry (see `SuperPi.AI.Retry`) returns `{:retry_after, ms}`. The
+  option `:attempt` is the number of retries so far. Use it to size the wait with
+  `SuperPi.AI.Retry.backoff_ms/3`.
   """
 
   @typedoc "Streaming callback. Receives `StreamNormalizer` events."
@@ -33,8 +37,8 @@ defmodule SuperPi.AI.Provider do
   @callback normalize_model(model :: String.t()) :: String.t()
 
   @doc "Runs a generation request."
-  @callback generate(payload :: map(), opts :: [on_delta: on_delta()]) ::
-              {:ok, map()} | {:error, term()}
+  @callback generate(payload :: map(), opts :: [on_delta: on_delta(), attempt: non_neg_integer()]) ::
+              {:ok, map()} | {:retry_after, non_neg_integer()} | {:error, term()}
 
   @optional_callbacks normalize_model: 1
 

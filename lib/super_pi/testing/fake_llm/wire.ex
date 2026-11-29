@@ -405,8 +405,25 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
       event("error", %{"type" => "error", "error" => error_body(kind)})
     end
 
-    defp stream_error(%{format: :gemini}, kind) do
-      data(%{"error" => %{"code" => 503, "status" => "UNAVAILABLE", "message" => message(kind)}})
+    # `:overloaded` is UNAVAILABLE (503), which is retryable. `:invalid` is INVALID_ARGUMENT (400).
+    defp stream_error(%{format: :gemini}, :overloaded) do
+      data(%{
+        "error" => %{
+          "code" => 503,
+          "status" => "UNAVAILABLE",
+          "message" => message(:overloaded)
+        }
+      })
+    end
+
+    defp stream_error(%{format: :gemini}, :invalid) do
+      data(%{
+        "error" => %{
+          "code" => 400,
+          "status" => "INVALID_ARGUMENT",
+          "message" => message(:invalid)
+        }
+      })
     end
 
     # `:overloaded` is a retryable error type for Anthropic and OpenAI. `:invalid` is not.

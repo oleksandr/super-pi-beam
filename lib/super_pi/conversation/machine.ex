@@ -43,8 +43,11 @@ defmodule SuperPi.Conversation.Machine do
     :llm_responder,
     :tool_executor,
     :active_llm_task,
+    # Timer of the call deadline (`SuperPi.Clock.send_after/3`) while `active_llm_task` runs.
+    :llm_deadline_timer,
     # %{task: Task.t(), call: tool_call} while a tool runs.
     :active_tool,
+    # Retries of the current model call so far. The task state keeps it as "llm_retries".
     retry_count: 0,
     extensions: [],
     mcp_started: false,
@@ -231,6 +234,7 @@ defmodule SuperPi.Conversation.Machine do
           turn_task_id: task.id,
           turn_span: turn_span,
           turn_status: :ok,
+          retry_count: restored_retries(task),
           stop_when_done: subagent_child?(data.conversation_id)
       }
 
@@ -245,6 +249,19 @@ defmodule SuperPi.Conversation.Machine do
     else
       _ -> {:next_state, :idle, data}
     end
+  end
+
+  # The retries that the turn used before the machine stopped. A task that stopped inside a model
+  # call (`streaming_llm`) loses that call, and the lost call counts as one more attempt. Without
+  # it, a call that crashes the machine every time would never reach the retry cap.
+  defp restored_retries(%{state: state, phase: phase}) do
+    retries =
+      case state do
+        %{"llm_retries" => n} when is_integer(n) and n >= 0 -> n
+        _ -> 0
+      end
+
+    if phase == "streaming_llm", do: retries + 1, else: retries
   end
 
   defp subagent_child?(conversation_id) do
@@ -377,6 +394,7 @@ defmodule SuperPi.Conversation.Machine do
 
   def handle_event(:cast, :cancel, _state, %__MODULE__{} = data) do
     shutdown_task(data.active_llm_task)
+    data = clear_llm_call(data)
 
     # Killing the tool task ends its sandbox task and the OS processes under it.
     running_call =
@@ -608,7 +626,8 @@ defmodule SuperPi.Conversation.Machine do
   end
 
   def handle_event(:internal, {:invoke_llm, payload}, :streaming_llm, %__MODULE__{} = data) do
-    ctx = hook_ctx(data)
+    # `llm_retries` sets the backoff ceiling inside the provider.
+    ctx = Map.put(hook_ctx(data), :llm_retries, data.retry_count)
     responder = data.llm_responder
     log_metadata = Logger.metadata()
     otel_ctx = SuperPi.Telemetry.current_ctx()
@@ -628,7 +647,25 @@ defmodule SuperPi.Conversation.Machine do
         end
       end)
 
-    {:keep_state, %__MODULE__{data | active_llm_task: task}}
+    # A deadline for the whole call. `receive_timeout` only bounds the idle time of one read, so a
+    # slow stream could keep the machine here for ever. The timer uses `SuperPi.Clock`, so a test
+    # can advance it. A `state_timeout` would keep the real clock.
+    timer = Clock.send_after(self(), {:llm_deadline, task.ref}, llm_call_deadline_ms())
+
+    {:keep_state, %__MODULE__{data | active_llm_task: task, llm_deadline_timer: timer}}
+  end
+
+  def handle_event(
+        :info,
+        {:llm_deadline, ref},
+        :streaming_llm,
+        %__MODULE__{active_llm_task: %Task{ref: ref} = task} = data
+      ) do
+    Task.shutdown(task, :brutal_kill)
+    reason = {:llm_deadline, llm_call_deadline_ms()}
+
+    # The result clause below ends the turn, as for any other model error.
+    {:keep_state, data, [{:next_event, :info, {ref, {:error, reason}}}]}
   end
 
   def handle_event(
@@ -638,7 +675,7 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{active_llm_task: %Task{ref: ref}} = data
       ) do
     Process.demonitor(ref, [:flush])
-    next_data = %__MODULE__{data | active_llm_task: nil}
+    next_data = clear_llm_call(data)
     ctx = hook_ctx(next_data)
 
     case task_res do
@@ -660,36 +697,39 @@ defmodule SuperPi.Conversation.Machine do
         end
 
       {:retry_after, delay_ms} ->
-        # Watchers may already hold text deltas of this attempt. The next attempt streams its own.
-        Event.publish(
-          Event.stream_reset(next_data.conversation_id, next_data.turn_task_id, delay_ms)
-        )
+        if next_data.retry_count < SuperPi.AI.Retry.max_retries() do
+          retries = next_data.retry_count + 1
 
-        Event.publish(
-          Event.notice(
-            next_data.conversation_id,
-            next_data.turn_task_id,
-            "warning",
-            "Rate limited, retrying in #{delay_ms} ms"
+          # Watchers may already hold text deltas of this attempt. The next attempt streams its own.
+          Event.publish(
+            Event.stream_reset(next_data.conversation_id, next_data.turn_task_id, delay_ms)
           )
-        )
 
-        if next_data.retry_count < 3 do
+          Event.publish(
+            Event.notice(
+              next_data.conversation_id,
+              next_data.turn_task_id,
+              "warning",
+              "The model provider failed or is busy, retrying in #{delay_ms} ms " <>
+                "(retry #{retries} of #{SuperPi.AI.Retry.max_retries()})"
+            )
+          )
+
           wake_at = DateTime.add(Clock.utc_now(), delay_ms, :millisecond)
 
           if next_data.active_task_id do
             next_data.active_task_id
-            |> TaskEngine.sleep_until(wake_at, %{"phase" => "backoff"})
+            |> TaskEngine.sleep_until(wake_at, %{"phase" => "backoff", "llm_retries" => retries})
             |> check_task(next_data.active_task_id, "sleep")
           end
 
-          {:next_state, :sleeping_backoff,
-           %__MODULE__{next_data | retry_count: next_data.retry_count + 1},
+          {:next_state, :sleeping_backoff, %__MODULE__{next_data | retry_count: retries},
            [{:state_timeout, delay_ms, :wake_from_backoff}]}
         else
           if next_data.active_task_id do
             TaskEngine.fail_task(next_data.active_task_id, %{
-              "error" => "Rate limit retry cap exceeded (3 attempts)"
+              "error" =>
+                "Model provider retry cap exceeded (#{SuperPi.AI.Retry.max_retries()} retries)"
             })
           end
 
@@ -697,7 +737,7 @@ defmodule SuperPi.Conversation.Machine do
 
           actions =
             if next_data.reply_from do
-              [{:reply, next_data.reply_from, {:error, :rate_limit_exceeded}}]
+              [{:reply, next_data.reply_from, {:error, :llm_retries_exhausted}}]
             else
               []
             end
@@ -708,7 +748,7 @@ defmodule SuperPi.Conversation.Machine do
              | reply_from: nil,
                active_task_id: nil,
                retry_count: 0,
-               turn_status: {:error, :rate_limit_exceeded}
+               turn_status: {:error, :llm_retries_exhausted}
            }, actions}
         end
 
@@ -717,6 +757,7 @@ defmodule SuperPi.Conversation.Machine do
           case reason do
             {:raised, %{message: msg}} -> msg
             {:raised, e} when is_exception(e) -> Exception.message(e)
+            {:llm_deadline, ms} -> "The model call ran longer than its deadline of #{ms} ms"
             other -> SuperPi.AI.Provider.format_error(other)
           end
 
@@ -750,7 +791,7 @@ defmodule SuperPi.Conversation.Machine do
         :streaming_llm,
         %__MODULE__{active_llm_task: %Task{ref: ref}} = data
       ) do
-    next_data = flush_steer_messages(%__MODULE__{data | active_llm_task: nil})
+    next_data = flush_steer_messages(clear_llm_call(data))
 
     if next_data.active_task_id do
       TaskEngine.fail_task(next_data.active_task_id, %{"error" => inspect(reason)})
@@ -1210,7 +1251,10 @@ defmodule SuperPi.Conversation.Machine do
           if data.active_task_id,
             do:
               data.active_task_id
-              |> TaskEngine.checkpoint_task("streaming_llm", %{"model" => final_payload.model})
+              |> TaskEngine.checkpoint_task("streaming_llm", %{
+                "model" => final_payload.model,
+                "llm_retries" => data.retry_count
+              })
               |> check_task(data.active_task_id, "checkpoint"),
             else: :ok
 
@@ -1747,6 +1791,15 @@ defmodule SuperPi.Conversation.Machine do
     }
   end
 
+  # The call ended. Its deadline timer is no longer needed. A real timer is cancelled. A timer of
+  # the virtual clock has no process to cancel, and its message finds no matching task.
+  defp clear_llm_call(%__MODULE__{llm_deadline_timer: timer} = data) do
+    if is_reference(timer), do: Process.cancel_timer(timer)
+    %__MODULE__{data | active_llm_task: nil, llm_deadline_timer: nil}
+  end
+
+  defp llm_call_deadline_ms, do: Application.get_env(:super_pi, :llm_call_deadline_ms, 600_000)
+
   defp default_llm_responder(payload, ctx) do
     model = to_string(Map.get(payload, :model, ""))
     conv_id = Map.get(ctx, :conversation_id)
@@ -1754,7 +1807,8 @@ defmodule SuperPi.Conversation.Machine do
     case SuperPi.AI.Providers.resolve(model) do
       {:ok, provider, effective_model} ->
         provider.generate(Map.put(payload, :model, effective_model),
-          on_delta: &publish_delta(conv_id, Map.get(ctx, :turn_id), &1)
+          on_delta: &publish_delta(conv_id, Map.get(ctx, :turn_id), &1),
+          attempt: Map.get(ctx, :llm_retries, 0)
         )
 
       {:error, reason} ->

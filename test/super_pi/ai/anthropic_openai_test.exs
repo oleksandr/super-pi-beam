@@ -382,7 +382,9 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       assert {:error, {:http_error, 400, "max_tokens: too large"}} =
                Anthropic.generate(payload(), [])
 
-      assert {:error, {:http_error, 500, "upstream exploded"}} = Anthropic.generate(payload(), [])
+      # R7: a 500 is retryable, like a 429 (`SuperPi.AI.Retry`). It replaces the old assertion
+      # that a 500 is an error.
+      assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
     test "529 (overloaded) is a retry, like 429" do
@@ -424,10 +426,10 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       assert {:error, {:stream_error, _}} = Anthropic.generate(payload(), [])
     end
 
-    test "a refused connection is an error, not a crash" do
+    test "a refused connection is a retry, not a crash" do
       Application.put_env(:super_pi, :anthropic_api_key, "k")
       Application.put_env(:super_pi, :anthropic_base_url, "http://127.0.0.1:1")
-      assert {:error, {:request_failed, _}} = Anthropic.generate(payload(), [])
+      assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
     test "no key is an error" do
@@ -935,8 +937,8 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       assert {:error, {:http_error, 404, "The model `gpt-9` does not exist"}} =
                OpenAI.generate(payload(%{model: "gpt-9"}), [])
 
-      assert {:error, {:http_error, 503, "bad gateway"}} =
-               OpenAI.generate(payload(%{model: "gpt-5"}), [])
+      # R7: a 503 is retryable. It replaces the old assertion that a 503 is an error.
+      assert {:retry_after, 2_000} = OpenAI.generate(payload(%{model: "gpt-5"}), [])
     end
 
     test "no key is an error; handles and models" do
@@ -1017,8 +1019,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
   end
 
   describe "R7: provider retries are narrow" do
-    for status <- [500, 502, 503, 504] do
-      @tag :known_bug
+    for status <- [408, 409, 500, 502, 503, 504] do
       test "R7: HTTP #{status} is retried like a 429" do
         serve(:anthropic, [http(unquote(status), "upstream down")])
         result = Anthropic.generate(payload(), [])
@@ -1029,7 +1030,36 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       end
     end
 
-    @tag :known_bug
+    for status <- [400, 401, 403, 404, 422] do
+      test "R7: HTTP #{status} is not retried" do
+        serve(:anthropic, [http(unquote(status), "{}")])
+        assert {:error, {:http_error, unquote(status), _}} = Anthropic.generate(payload(), [])
+      end
+    end
+
+    test "R7: the backoff ceiling doubles with the attempt, and retry-after is a minimum" do
+      serve(:anthropic, List.duplicate(http(503, "x"), 3) ++ [http(429, "{}", retry_after: 30)])
+
+      assert {:retry_after, 2_000} = Anthropic.generate(payload(), attempt: 0)
+      assert {:retry_after, 4_000} = Anthropic.generate(payload(), attempt: 1)
+      assert {:retry_after, 8_000} = Anthropic.generate(payload(), attempt: 2)
+      assert {:retry_after, 30_000} = Anthropic.generate(payload(), attempt: 2)
+    end
+
+    test "R7: a seeded jitter stays below the ceiling of the attempt" do
+      SuperPi.Testing.Id.install(21)
+      serve(:anthropic, List.duplicate(http(503, "x"), 20))
+
+      delays =
+        for _ <- 1..20 do
+          {:retry_after, ms} = Anthropic.generate(payload(), attempt: 1)
+          ms
+        end
+
+      assert Enum.all?(delays, &(&1 in 0..4_000))
+      assert Enum.any?(delays, &(&1 > 2_000))
+    end
+
     test "R7: a refused connection is retried" do
       fake = serve(:anthropic, [[{:text, "never reached"}]])
 
@@ -1046,8 +1076,8 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
              "R7: a transport error ends the turn instead of a retry (got #{inspect(result)})"
     end
 
-    @tag :known_bug
     test "R7: the backoff of a rate limit without retry-after has jitter" do
+      SuperPi.Testing.Id.install(7)
       serve(:anthropic, List.duplicate(http(429, "{}"), 12))
 
       delays =

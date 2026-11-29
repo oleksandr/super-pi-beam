@@ -124,8 +124,22 @@ defmodule SuperPi.AI.ProviderTurnTest do
       :ok
     end
 
-    @tag :known_bug
+    defp put_env(key, value) do
+      previous = Application.fetch_env(:super_pi, key)
+      Application.put_env(:super_pi, key, value)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, old} -> Application.put_env(:super_pi, key, old)
+          :error -> Application.delete_env(:super_pi, key)
+        end
+      end)
+    end
+
     test "R7: the backoff grows between consecutive rate limits", %{fake: fake} do
+      # The ceiling doubles per retry (2 s, 4 s). The seed fixes the jitter. `global: true` serves
+      # the model task, which runs outside the test's process tree.
+      SuperPi.Testing.Id.install(3, global: true)
       FakeLLMCase.point!(fake, :anthropic)
       FakeLLM.script(fake, [[{:status, 429, body: "{}"}], [{:status, 429, body: "{}"}]])
 
@@ -144,8 +158,79 @@ defmodule SuperPi.AI.ProviderTurnTest do
                "#{second["retry_in_ms"]} ms, without exponential growth"
     end
 
-    @tag :known_bug
-    test "R7: a stream that never stops trickling ends the turn at a deadline", %{fake: fake} do
+    test "R7: a hung connection ends the turn at the call deadline", %{fake: fake} do
+      {:ok, _clock} = Clock.start()
+      put_env(:llm_call_deadline_ms, 5_000)
+      FakeLLMCase.point!(fake, :anthropic)
+      FakeLLM.script(fake, [[:hang]])
+
+      {pid, _conv} = run_turn("claude-sonnet-5-5", [])
+      submit = Task.async(fn -> Machine.safe_submit(pid, "hi", timeout: 30_000) end)
+
+      # The fake holds the connection. The idle `receive_timeout` of 120 s is real time, so only the
+      # deadline on the virtual clock can end the call.
+      assert_receive {:fake_llm, :hang}, 5_000
+      Clock.advance(5_000)
+
+      assert {:error, message} = Task.await(submit, 10_000)
+      assert message =~ "deadline of 5000 ms"
+    end
+
+    test "R7: the retry count is in the task state while the turn sleeps", %{fake: fake} do
+      FakeLLMCase.point!(fake, :anthropic)
+      FakeLLM.script(fake, [[{:status, 503, message: "down"}], [:hang]])
+
+      {pid, conv} = run_turn("claude-sonnet-5-5", [])
+      submit = Task.async(fn -> Machine.safe_submit(pid, "hi", timeout: 30_000) end)
+      Wait.await_state(pid, :sleeping_backoff)
+
+      assert [%{status: "sleeping", phase: "backoff", state: %{"llm_retries" => 1}}] =
+               Repo.all(
+                 from(t in SuperPi.Durable.Schemas.Task, where: t.conversation_id == ^conv.id)
+               )
+
+      Machine.cancel(pid)
+      Task.shutdown(submit, :brutal_kill)
+    end
+
+    test "R7: each retryable class retries, and the turn then finishes", %{fake: fake} do
+      put_env(:llm_retry_base_ms, 5)
+      FakeLLMCase.point!(fake, :anthropic)
+
+      # Three failures, then the answer. The turn allows 3 retries, so the classes are spread over
+      # three turns.
+      scripts = [
+        [[{:status, 408}], [{:status, 409}], [{:status, 500}]],
+        [[{:status, 502}], [{:status, 503}], [{:status, 504}]],
+        [[{:status, 529}], [{:text, "part"}, :drop], [{:text, "cut"}, :truncate]]
+      ]
+
+      for failures <- scripts do
+        FakeLLM.script(fake, failures ++ [[{:text, "done"}]])
+        before = length(FakeLLM.requests(fake))
+
+        {pid, _conv} = run_turn("claude-sonnet-5-5", [])
+
+        assert {:ok, %{"content" => [%{"text" => "done"}]}} =
+                 Machine.submit(pid, "hi", timeout: 30_000)
+
+        assert length(FakeLLM.requests(fake)) - before == 4
+      end
+    end
+
+    test "R7: the turn fails after the cap of retries", %{fake: fake} do
+      put_env(:llm_retry_base_ms, 5)
+      FakeLLMCase.point!(fake, :anthropic)
+      FakeLLM.script(fake, List.duplicate([{:status, 503, body: "{}"}], 5))
+
+      {pid, _conv} = run_turn("claude-sonnet-5-5", [])
+      assert {:error, :llm_retries_exhausted} = Machine.submit(pid, "hi", timeout: 30_000)
+
+      # The first call and 3 retries.
+      assert length(FakeLLM.requests(fake)) == 4
+    end
+
+    test "R7: a stream that never ends the turn at a deadline", %{fake: fake} do
       {:ok, _clock} = Clock.start()
       FakeLLMCase.point!(fake, :anthropic)
 

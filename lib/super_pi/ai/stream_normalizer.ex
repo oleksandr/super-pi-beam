@@ -502,7 +502,7 @@ defmodule SuperPi.AI.StreamNormalizer do
     cond do
       is_map(Map.get(event, "error")) ->
         err = Map.get(event, "error")
-        {start_events ++ [{:error, %{reason: err}}], state}
+        {start_events ++ [{:error, %{reason: err, retryable: retryable_error?(err)}}], state}
 
       get_in(event, ["promptFeedback", "blockReason"]) != nil ->
         block_reason = get_in(event, ["promptFeedback", "blockReason"])
@@ -866,11 +866,15 @@ defmodule SuperPi.AI.StreamNormalizer do
     end
   end
 
-  # Overload, rate limit and internal errors pass; the request can be sent again.
+  # Overload, rate limit and internal errors pass; the request can be sent again. Gemini names an
+  # error by gRPC `status` and by HTTP `code`, the other APIs by `type` or a string `code`.
   @retryable_errors ~w(overloaded_error rate_limit_error api_error server_error rate_limit_exceeded)
+  @retryable_grpc ~w(UNAVAILABLE RESOURCE_EXHAUSTED DEADLINE_EXCEEDED INTERNAL ABORTED)
 
-  defp retryable_error?(%{} = err),
-    do: err["type"] in @retryable_errors or err["code"] in @retryable_errors
+  defp retryable_error?(%{} = err) do
+    err["type"] in @retryable_errors or err["code"] in @retryable_errors or
+      err["status"] in @retryable_grpc or SuperPi.AI.Retry.retryable_status?(err["code"])
+  end
 
   defp retryable_error?(_), do: false
 

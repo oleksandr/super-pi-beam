@@ -18,6 +18,9 @@ defmodule SuperPi.Id do
   @doc "Returns a positive integer that is unique within the running node."
   @callback unique() :: pos_integer()
 
+  @doc "Returns a float in `0.0..1.0` for jitter. It is not for secrets."
+  @callback random() :: float()
+
   @doc "Returns a UUIDv7 string from the configured generator."
   @spec uuid7() :: String.t()
   def uuid7, do: generator().uuid7()
@@ -25,6 +28,13 @@ defmodule SuperPi.Id do
   @doc "Returns a positive, node-unique integer from the configured generator."
   @spec unique() :: pos_integer()
   def unique, do: generator().unique()
+
+  @doc """
+  Returns a float in `0.0..1.0` from the configured generator. Retry backoff uses it as jitter.
+  Do not use it for secrets or tokens.
+  """
+  @spec random() :: float()
+  def random, do: generator().random()
 
   defp generator, do: Application.get_env(:super_pi, :id_generator, SuperPi.Id.System)
 end
@@ -38,4 +48,7 @@ defmodule SuperPi.Id.System do
 
   @impl true
   def unique, do: System.unique_integer([:positive])
+
+  @impl true
+  def random, do: :rand.uniform()
 end

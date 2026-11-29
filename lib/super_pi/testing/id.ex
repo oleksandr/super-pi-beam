@@ -26,6 +26,10 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
 
     A process that finds no installation gets real ids from `SuperPi.Id.System`.
 
+    `random/0` is the exception. A process with no installation gets `1.0`, the top of the range.
+    A retry backoff then has no jitter and equals its ceiling, so a test can assert an exact delay.
+    A test that wants jitter calls `install/2`; the sequence of `random/0` is then seeded.
+
     Two tests that use the same seed at the same time share tmp-file names derived from
     `unique/0`. Give concurrent tests different seeds.
     """
@@ -51,8 +55,8 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
         {^ref, :tracked} -> :ok
       end
 
-      # Row layout: {key, seed, uuid_counter, unique_counter}.
-      :ets.insert(@table, {key, seed, 0, 0})
+      # Row layout: {key, seed, uuid_counter, unique_counter, random_counter}.
+      :ets.insert(@table, {key, seed, 0, 0, 0})
       :ok
     end
 
@@ -76,6 +80,22 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
       end
     end
 
+    @impl SuperPi.Id
+    def random do
+      case lookup() do
+        {key, seed} ->
+          n = :ets.update_counter(@table, key, {5, 1})
+
+          <<bits::53, _::bits>> =
+            :crypto.hash(:sha256, :erlang.term_to_binary({seed, :random, n}))
+
+          bits / 9_007_199_254_740_992
+
+        nil ->
+          1.0
+      end
+    end
+
     defp lookup do
       if :ets.whereis(@table) == :undefined do
         nil
@@ -85,7 +105,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
 
         Enum.find_value(candidates, fn key ->
           case :ets.lookup(@table, key) do
-            [{^key, seed, _, _}] -> {key, seed}
+            [{^key, seed, _, _, _}] -> {key, seed}
             [] -> nil
           end
         end)

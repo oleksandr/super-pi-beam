@@ -64,8 +64,19 @@ defmodule SuperPi.AI.GeminiClientDefectsTest do
 
   describe "error and block responses on HTTP 200 (gemini_client.ex:77-104)" do
     test "an in-stream error object yields {:error, _}" do
-      stub([sse(%{"error" => %{"code" => 500, "message" => "internal", "status" => "INTERNAL"}})])
+      # A 400 is not retryable. A 500 is (next test, R7).
+      stub([
+        sse(%{
+          "error" => %{"code" => 400, "message" => "bad schema", "status" => "INVALID_ARGUMENT"}
+        })
+      ])
+
       assert {:error, _} = GeminiClient.generate(payload())
+    end
+
+    test "an in-stream INTERNAL error is a retry" do
+      stub([sse(%{"error" => %{"code" => 500, "message" => "internal", "status" => "INTERNAL"}})])
+      assert {:retry_after, 2_000} = GeminiClient.generate(payload())
     end
 
     test "a prompt blocked by safety (promptFeedback.blockReason only) yields {:error, _}" do

@@ -129,9 +129,9 @@ defmodule SuperPi.Testing.FakeLLMTest do
         assert length(FakeLLM.requests(fake)) == 1
       end
 
-      test "a dropped connection is an error and never a message", %{fake: fake} do
+      test "a dropped connection is a retry and never a message", %{fake: fake} do
         result = generate(fake, unquote(format), [[{:text, "part"}, :drop]])
-        assert {:error, _} = result
+        assert {:retry_after, 2_000} = result
         assert length(FakeLLM.requests(fake)) == 1
       end
 
@@ -207,7 +207,9 @@ defmodule SuperPi.Testing.FakeLLMTest do
       assert [%{tag: "beta"}] = FakeLLM.requests(fake, "beta")
     end
 
-    test "an unknown tag and an empty script are HTTP 500", %{fake: fake} do
+    test "an unknown tag and an empty script are HTTP 500, which a provider retries", %{
+      fake: fake
+    } do
       FakeLLMCase.point!(fake, :anthropic)
       FakeLLM.script(fake, "one", [[{:text, "x"}]])
       model = "claude-sonnet-5-5"
@@ -218,13 +220,27 @@ defmodule SuperPi.Testing.FakeLLMTest do
 
       assert {:ok, _} = Anthropic.generate(tagged.("one"), [])
 
-      assert {:error, {:http_error, 500, "fake-llm: script one has no turn left"}} =
-               Anthropic.generate(tagged.("one"), [])
+      # The provider retries a 500, so the status and the message are read off the wire.
+      raw = fn tag ->
+        url = Application.fetch_env!(:super_pi, :anthropic_base_url) <> "/v1/messages"
 
-      assert {:error, {:http_error, 500, "fake-llm: no script for tag nope"}} =
-               Anthropic.generate(tagged.("nope"), [])
+        response =
+          Req.post!(url,
+            json: %{"system" => "fake-llm:#{tag}", "messages" => []},
+            headers: [{"x-api-key", "k"}],
+            retry: false
+          )
 
-      assert length(FakeLLM.requests(fake)) == 3
+        {response.status, Jason.decode!(response.body)["error"]["message"]}
+      end
+
+      assert {500, "fake-llm: script one has no turn left"} = raw.("one")
+      assert {500, "fake-llm: no script for tag nope"} = raw.("nope")
+
+      assert {:retry_after, 2_000} = Anthropic.generate(tagged.("one"), [])
+      assert {:retry_after, 2_000} = Anthropic.generate(tagged.("nope"), [])
+
+      assert length(FakeLLM.requests(fake)) == 5
     end
 
     test "assert_request matches by path, tag and a subset of the body", %{fake: fake} do
@@ -262,25 +278,12 @@ defmodule SuperPi.Testing.FakeLLMTest do
     end
   end
 
-  # What each provider makes of an HTTP error status. Anthropic and OpenAI retry 429 (with the
-  # `retry-after` header) and 529, and fail on other statuses. The Gemini client ignores
-  # `retry-after`, retries only 429, and fails on the rest.
-  defp assert_status_result(:gemini, 429, result), do: assert({:retry_after, 2_000} = result)
-
-  defp assert_status_result(:gemini, status, result),
-    do: assert({:error, {:gemini_http_error, ^status, _, _}} = result)
-
+  # What every provider makes of an HTTP error status (`SuperPi.AI.Retry`). 429 honors the
+  # `retry-after` header as a minimum. The 5xx statuses retry with the backoff ceiling of the first
+  # retry, 2 s, because the test run has no jitter.
   defp assert_status_result(_format, 429, result), do: assert({:retry_after, 7_000} = result)
-  defp assert_status_result(_format, 529, result), do: assert({:retry_after, 2_000} = result)
+  defp assert_status_result(_format, _status, result), do: assert({:retry_after, 2_000} = result)
 
-  defp assert_status_result(_format, status, result),
-    do: assert({:error, {:http_error, ^status, "upstream " <> _}} = result)
-
-  # An overloaded error event is a retry for Anthropic and OpenAI. The Gemini stream normalizer
-  # does not mark its errors as retryable, so the call fails.
-  defp assert_overloaded_event(:gemini, result) do
-    assert {:error, %{reason: %{"status" => "UNAVAILABLE"}}} = result
-  end
-
+  # An overloaded error event is a retry for every provider.
   defp assert_overloaded_event(_format, result), do: assert({:retry_after, 2_000} = result)
 end
