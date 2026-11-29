@@ -368,10 +368,38 @@ defmodule SuperPi.Durable.Invariants do
     {DocumentRevision, :seq}
   ]
 
+  # The check is not one snapshot, and a writer may commit while it runs: a seq and a counter that
+  # it allocated after the first read. The counter only grows, so a row is above it only when it
+  # is above the counter read after the row. The first read narrows the rows to look at.
   defp seqs_beyond_counter do
-    case Repo.query!("SELECT seq FROM record_ids WHERE name = 'global_seq'").rows do
-      [[counter]] -> Enum.flat_map(@seq_columns, &beyond(&1, counter))
+    with first when is_integer(first) <- counter() do
+      candidates = Enum.flat_map(@seq_columns, &beyond(&1, first))
+
+      case counter() do
+        last when is_integer(last) ->
+          for {schema, column, id, value} <- candidates, value > last do
+            table = schema.__schema__(:source)
+
+            violation(
+              :seq_beyond_counter,
+              row_conversation(schema, id),
+              if(schema == TaskSchema, do: id),
+              "#{table} #{id} has #{column} #{value}, above the global counter #{last}"
+            )
+          end
+
+        _ ->
+          []
+      end
+    else
       _ -> []
+    end
+  end
+
+  defp counter do
+    case Repo.query!("SELECT seq FROM record_ids WHERE name = 'global_seq'").rows do
+      [[counter]] -> counter
+      _ -> nil
     end
   end
 
@@ -383,16 +411,7 @@ defmodule SuperPi.Durable.Invariants do
       select: {r.id, field(r, ^column)}
     )
     |> Repo.all()
-    |> Enum.map(fn {id, value} ->
-      table = schema.__schema__(:source)
-
-      violation(
-        :seq_beyond_counter,
-        row_conversation(schema, id),
-        if(schema == TaskSchema, do: id),
-        "#{table} #{id} has #{column} #{value}, above the global counter #{counter}"
-      )
-    end)
+    |> Enum.map(fn {id, value} -> {schema, column, id, value} end)
   end
 
   defp document_seq_order do

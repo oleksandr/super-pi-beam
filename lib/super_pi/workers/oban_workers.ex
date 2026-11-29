@@ -175,7 +175,7 @@ defmodule SuperPi.Workers.SubagentWorker do
   def perform(%Oban.Job{
         args: %{"task_id" => task_id, "child_conversation_id" => child_id} = args
       }) do
-    case TaskEngine.start_task(task_id) do
+    case retrying(fn -> TaskEngine.start_task(task_id) end) do
       {:ok, task} ->
         run(task, child_id, args)
 
@@ -211,28 +211,75 @@ defmodule SuperPi.Workers.SubagentWorker do
   defp run_turn(task, child_id, role, prompt, timeout_ms) do
     deadline = now() + timeout_ms
     opts = machine_opts(role)
+    turn = %{task_id: task.id, child_id: child_id, prompt: prompt, opts: opts, deadline: deadline}
 
     with {:ok, pid} <- start_machine(child_id, opts) do
       # A parent that was cancelled between the claim and now has aborted this task.
-      if aborted?(task.id) do
-        {:error, "aborted"}
-      else
-        case Machine.safe_submit(pid, prompt, timeout: max(deadline - now(), 1)) do
-          {:ok, msg} ->
-            {:ok, final_text(msg)}
-
-          {:error, {:timeout, {:gen_statem, :call, _}}} ->
-            {:timeout, "timed out after #{timeout_ms} ms"}
-
-          # The machine is gone (its node stopped, say). Horde restarts it and the turn resumes.
-          {:error, {_reason, {:gen_statem, :call, _}}} ->
-            take_over(task.id, child_id, opts, deadline, timeout_ms)
-
-          {:error, reason} ->
-            {:error, format_reason(reason)}
-        end
-      end
+      if aborted?(task.id), do: {:error, "aborted"}, else: submit_turn(pid, turn, timeout_ms)
     end
+  end
+
+  # The submit carries a request id, so sending it again is safe: a machine that stored the first
+  # one runs no second turn.
+  defp submit_turn(pid, turn, timeout_ms) do
+    submit_opts = [timeout: max(turn.deadline - now(), 1), request_id: request_id(turn.task_id)]
+
+    case Machine.safe_submit(pid, turn.prompt, submit_opts) do
+      {:ok, msg} ->
+        {:ok, final_text(msg)}
+
+      {:error, {:timeout, {:gen_statem, :call, _}}} ->
+        {:timeout, "timed out after #{timeout_ms} ms"}
+
+      # The machine is gone (its node stopped, or it crashed). Horde or the supervisor restarts it.
+      {:error, {_reason, {:gen_statem, :call, _}}} ->
+        take_over(turn, timeout_ms)
+
+      {:error, reason} ->
+        {:error, format_reason(reason)}
+    end
+  end
+
+  defp request_id(task_id), do: "subagent-task-#{task_id}"
+
+  # Make sure a machine runs, then send the prompt again. A restarted machine resumes a stored
+  # turn by itself and settles the task, and the repeated submit waits for that turn. A machine that
+  # died before it stored the prompt has nothing to resume: only the repeated submit starts the turn.
+  # The check runs on every poll: right after a node loss the registry may still hold the dead
+  # machine (so the first check finds a pid that is gone), and Horde does not always restart the
+  # machine itself.
+  defp take_over(turn, timeout_ms) do
+    cond do
+      settled?(turn.task_id) ->
+        :settled
+
+      now() > turn.deadline ->
+        {:timeout, "timed out after #{timeout_ms} ms"}
+
+      true ->
+        Process.sleep(@poll_ms)
+
+        case keep_machine(turn.child_id, turn.opts) do
+          {:ok, pid} -> submit_turn(pid, turn, timeout_ms)
+          _ -> take_over(turn, timeout_ms)
+        end
+    end
+  end
+
+  # The job never retries (`max_attempts: 1`), and the parent waits for the task until it settles.
+  # A brief database error (a lost transaction, a deadlock) in the claim or the settle must not
+  # leave the task open, so each is tried again, a few times.
+  defp retrying(fun, attempts \\ 3) do
+    fun.()
+  rescue
+    e ->
+      if attempts > 1 do
+        Logger.warning("[SubagentWorker] retrying after: #{Exception.message(e)}")
+        Process.sleep(@poll_ms)
+        retrying(fun, attempts - 1)
+      else
+        reraise e, __STACKTRACE__
+      end
   end
 
   defp start_machine(child_id, opts) do
@@ -242,39 +289,17 @@ defmodule SuperPi.Workers.SubagentWorker do
     end
   end
 
-  # The restarted machine resumes the pending turn and settles the task. Make sure one runs, then
-  # wait. The wait checks again on every poll: right after a node loss the registry may still hold
-  # the dead machine (so the first check finds a pid that is gone), and Horde does not always
-  # restart the machine itself.
-  defp take_over(task_id, child_id, opts, deadline, timeout_ms),
-    do: await_settled(task_id, child_id, opts, deadline, timeout_ms)
-
-  defp await_settled(task_id, child_id, opts, deadline, timeout_ms) do
-    cond do
-      settled?(task_id) ->
-        :settled
-
-      now() > deadline ->
-        {:timeout, "timed out after #{timeout_ms} ms"}
-
-      true ->
-        keep_machine(child_id, opts)
-        Process.sleep(@poll_ms)
-        await_settled(task_id, child_id, opts, deadline, timeout_ms)
-    end
-  end
-
   # A failed or timed out start is retried on the next poll, until the deadline.
   defp keep_machine(child_id, opts) do
     Locator.ensure_started(child_id, opts)
   catch
-    :exit, _ -> :ok
+    :exit, _ -> :error
   end
 
   # The outcome is recorded before the machine is cancelled: the machine's own settle of a cancelled
   # turn must not win and hide the reason.
   defp settle_and_stop(task_id, child_id, outcome, cancel?) do
-    settle(task_id, outcome)
+    retrying(fn -> settle(task_id, outcome) end)
 
     case Locator.whereis(child_id) do
       pid when is_pid(pid) ->

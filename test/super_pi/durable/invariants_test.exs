@@ -280,6 +280,42 @@ defmodule SuperPi.Durable.InvariantsTest do
       assert message =~ "entries #{entry.id}"
     end
 
+    # A writer that commits while the check runs gets a seq above the counter that the check read
+    # first (R27). The sweep hit this when a restarted machine recovered during the check. The
+    # check reads the counter again after the rows, and the counter only grows.
+    test "a commit that lands during the check is not a seq above the counter" do
+      conv = conversation()
+      user(conv, "a")
+
+      once = :atomics.new(1, [])
+      checker = self()
+      id = {:counter_read_hook, make_ref()}
+      event = Repo.active_repo().config()[:telemetry_prefix] ++ [:query]
+
+      :telemetry.attach(
+        id,
+        event,
+        fn _event, _measurements, metadata, _config ->
+          if self() == checker and metadata.query =~ "FROM record_ids" and
+               :atomics.compare_exchange(once, 1, 0, 1) == :ok do
+            user(conv, "written between the counter read and the row reads")
+          end
+        end,
+        nil
+      )
+
+      violations =
+        try do
+          Invariants.check(only: [:seqs])
+        after
+          :telemetry.detach(id)
+        end
+
+      assert :atomics.get(once, 1) == 1, "the commit did not happen during the check"
+      assert violations == []
+      assert Invariants.check() == []
+    end
+
     test "a revision older than its document, and a document retired before its creation" do
       conv = conversation()
       doc = Repo.one!(from(d in Document, where: d.scope_id == ^conv.id, limit: 1))

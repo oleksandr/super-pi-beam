@@ -412,6 +412,65 @@ defmodule SuperPi.SubagentTest do
     end
   end
 
+  describe "a child that is lost before its turn is stored (R28)" do
+    test "a child machine that dies before it stored the prompt gets the prompt again" do
+      children_respond!(text("second try"))
+      conv = parent!()
+
+      [%{"task_id" => task_id, "child_conversation_id" => child_id}] =
+        conv
+        |> delegate(%{"role" => "scout", "prompt" => "find it", "timeout_ms" => 5_000})
+        |> children()
+
+      # The machine is suspended, so the job's submit waits in its mailbox. The kill ends that
+      # call before the prompt is stored. The restarted machine finds nothing to resume.
+      {:ok, pid} =
+        Locator.ensure_started(child_id, SuperPi.Workers.SubagentWorker.machine_opts("scout"))
+
+      :ok = :sys.suspend(pid)
+      job = Elixir.Task.async(&drain/0)
+      eventually(fn -> Process.info(pid, :message_queue_len) == {:message_queue_len, 1} end)
+      Process.exit(pid, :kill)
+
+      assert %{success: 1} = Elixir.Task.await(job, 10_000)
+      assert task_status(task_id) == "completed"
+      assert Repo.get!(TaskSchema, task_id).result["summary"] == "second try"
+      assert [%{"role" => "user"}, %{"role" => "assistant"}] = Context.derive(child_id).messages
+    end
+
+    test "a failure while the children start fails the tool call and leaves no live child task" do
+      conv = parent!()
+      refuse_job_inserts!()
+
+      res = delegate(conv, %{"role" => "scout", "prompt" => "x"})
+
+      assert res["is_error"] == true
+      assert res["structured_output"]["status"] == "start_failed"
+      # Each start gets one more try, so two tasks were created, and none is left live.
+      assert [_ | _] = tasks = subagent_tasks()
+      assert Enum.all?(tasks, &(&1.status == "aborted"))
+    end
+  end
+
+  # The sandbox transaction ends with the test, and so does the trigger.
+  defp refuse_job_inserts! do
+    if Repo.active_repo() == SuperPi.Repo.Postgres do
+      Repo.query!("""
+      CREATE FUNCTION refuse_job() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'job insert refused'; END $$
+      """)
+
+      Repo.query!(
+        "CREATE TRIGGER refuse_job BEFORE INSERT ON oban_jobs FOR EACH ROW EXECUTE FUNCTION refuse_job()"
+      )
+    else
+      Repo.query!("""
+      CREATE TRIGGER refuse_job BEFORE INSERT ON oban_jobs
+      BEGIN SELECT RAISE(ABORT, 'job insert refused'); END
+      """)
+    end
+  end
+
   describe "several tasks" do
     test "start together under one wait, each with its own job" do
       conv = parent!()

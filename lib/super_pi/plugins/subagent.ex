@@ -304,7 +304,19 @@ defmodule SuperPi.Plugins.Subagent do
     end
   end
 
+  # A start that fails leaves no live task (`queue_child/5`). One more try covers a brief
+  # database error (a lost transaction, a deadlock) without a failed tool call for the model.
   defp start_child(role, prompt, timeout_ms, parent_agent, parent_task_id, ctx) do
+    case create_child(role, prompt, timeout_ms, parent_agent, parent_task_id, ctx) do
+      {:error, _reason} ->
+        create_child(role, prompt, timeout_ms, parent_agent, parent_task_id, ctx)
+
+      ok ->
+        ok
+    end
+  end
+
+  defp create_child(role, prompt, timeout_ms, parent_agent, parent_task_id, ctx) do
     child =
       Storage.create_conversation!(
         owner_kind: "task",
@@ -318,31 +330,57 @@ defmodule SuperPi.Plugins.Subagent do
     with {:ok, task} <-
            TaskEngine.create_task(ctx.conversation_id, "pi.subagent", input,
              owner_task_id: parent_task_id
-           ),
-         # The child's machine finds its task here, to settle it when a resumed turn ends.
-         _ <- Storage.configure_agent!(child.id, %{"subagentTaskId" => task.id}),
-         job =
-           SubagentWorker.new(%{
-             "task_id" => task.id,
-             "child_conversation_id" => child.id,
-             "role" => role,
-             "prompt" => prompt,
-             "timeout_ms" => timeout_ms
-           }),
-         {:ok, _job} <- Oban.insert(job) do
-      {:ok, %{"task_id" => task.id, "child_conversation_id" => child.id, "role" => role}}
-    else
-      {:error, reason} -> {:error, reason}
+           ) do
+      queue_child(task, child, role, prompt, timeout_ms)
+    end
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  # From here on the child task is live and counts against the parent. Whatever fails, the task
+  # must not stay: no job would run it, and the parent could not end while it is live.
+  defp queue_child(task, child, role, prompt, timeout_ms) do
+    result =
+      try do
+        # The child's machine finds its task here, to settle it when a resumed turn ends.
+        Storage.configure_agent!(child.id, %{"subagentTaskId" => task.id})
+
+        job =
+          SubagentWorker.new(%{
+            "task_id" => task.id,
+            "child_conversation_id" => child.id,
+            "role" => role,
+            "prompt" => prompt,
+            "timeout_ms" => timeout_ms
+          })
+
+        with {:ok, _job} <- Oban.insert(job) do
+          {:ok, %{"task_id" => task.id, "child_conversation_id" => child.id, "role" => role}}
+        end
+      rescue
+        e -> {:error, Exception.message(e)}
+      end
+
+    with {:error, _reason} <- result do
+      TaskEngine.abort_task!(task.id)
+      result
     end
   end
 
   defp park_parent(parent_task_id, children, policy) do
     ids = Enum.map(children, & &1["task_id"])
 
-    case TaskEngine.wait_for_children(parent_task_id, ids, policy,
-           phase: "awaiting_children",
-           state: %{"children" => children}
-         ) do
+    result =
+      try do
+        TaskEngine.wait_for_children(parent_task_id, ids, policy,
+          phase: "awaiting_children",
+          state: %{"children" => children}
+        )
+      rescue
+        e -> {:error, Exception.message(e)}
+      end
+
+    case result do
       {:ok, _task} ->
         :ok
 

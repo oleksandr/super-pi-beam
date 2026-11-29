@@ -82,9 +82,7 @@ defmodule SuperPi.Durable.FaultSweepTest do
   @known [
     {:any, :any, :duplicate_assistant},
     {:subagent, :any, :missing_child_summary},
-    {:subagent, :any, :stuck},
-    {:subagent, :db, {:invariant, :tool_call_without_result}},
-    {:any, :any, {:invariant, :seq_beyond_counter}}
+    {:subagent, :db, {:invariant, :tool_call_without_result}}
   ]
 
   # --- Shapes ---
@@ -654,12 +652,6 @@ defmodule SuperPi.Durable.FaultSweepTest do
          :subagent, :process, 30, :equivalent},
         {"subagent, database error at write 40: the parent still gets the child's summary",
          :subagent, :sqlite_error, 40, :equivalent},
-        {"subagent, kill at write 39: the turn is not left waiting for a child that never settles",
-         :subagent, :process, 39, :equivalent},
-        {"subagent, database error at write 51: the turn does not stay in completing", :subagent,
-         :sqlite_error, 51, :equivalent},
-        {"subagent, database error at write 64: the turn is not left waiting for a child that never settles",
-         :subagent, :sqlite_error, 64, :equivalent},
         {"subagent, database error at write 58: the parent keeps a result for its tool call",
          :subagent, :sqlite_error, 58, :equivalent},
         {"text, kill at write 20: a resumed turn does not publish turn_started twice", :text,
@@ -672,32 +664,34 @@ defmodule SuperPi.Durable.FaultSweepTest do
          :subagent, :process, 20, :grammar}
       ]
 
-      # The run at a write index is not always the same: a point that depends on timing can pass
-      # once. A wish that holds for five runs in a row counts as fixed.
       for {name, shape, fault, at, wish} <- @defects do
         test name do
-          clean = clean_run(unquote(shape), unquote(fault))
+          assert_wish(unquote(shape), unquote(fault), unquote(at), unquote(wish))
+        end
+      end
+    end
 
-          for _try <- 1..5 do
-            result = run(unquote(shape), at: unquote(at), fault: unquote(fault))
-            assert result.fired >= 1, "no fault fired at write #{unquote(at)}"
+    # Fixed: the same wishes, now part of the default suite.
+    describe "fixed defects" do
+      @fixed [
+        {"subagent, kill at write 39: the turn is not left waiting for a child that never settles",
+         :subagent, :process, 39, :equivalent},
+        {"subagent, database error at write 51: the turn does not stay in completing", :subagent,
+         :sqlite_error, 51, :equivalent},
+        {"subagent, database error at write 64: the turn is not left waiting for a child that never settles",
+         :subagent, :sqlite_error, 64, :equivalent}
+      ]
 
-            case unquote(wish) do
-              :grammar ->
-                assert result.grammar == []
-
-              :equivalent ->
-                refute match?({:differs, _}, classify(clean, result)),
-                       "differs: #{inspect(classify(clean, result))}"
-            end
-          end
+      for {name, shape, fault, at, wish} <- @fixed do
+        test name do
+          assert_wish(unquote(shape), unquote(fault), unquote(at), unquote(wish))
         end
       end
 
-      # After a commit that a database error rolled back, and a retried write, a revision can
-      # carry a seq above the global counter (`seq_beyond_counter`): the next allocation would
-      # hand the same seq out again. The cause is not traced. Only 1 run in about 15 shows it, so
-      # the test runs each of the two points forty times.
+      # R27. The first run of this test found a revision with a seq above the counter in about 1 of
+      # 15 runs. The writes were sound: the check read the counter, a restarted machine committed,
+      # and the check then read the new rows (`SuperPi.Durable.Invariants`). The test runs each of
+      # the two points forty times.
       test "text, database error at writes 7 and 9: no revision has a seq above the counter" do
         for at <- [7, 9], _try <- 1..40 do
           result = run(:text, at: at, fault: :sqlite_error)
@@ -705,6 +699,26 @@ defmodule SuperPi.Durable.FaultSweepTest do
 
           refute Enum.any?(result.invariants, &match?({:seq_beyond_counter, _}, &1)),
                  "write #{at}: #{inspect(result.invariants)}"
+        end
+      end
+    end
+
+    # The run at a write index is not always the same: a point that depends on timing can pass
+    # once. A wish that holds for five runs in a row counts as fixed.
+    defp assert_wish(shape, fault, at, wish) do
+      clean = clean_run(shape, fault)
+
+      for _try <- 1..5 do
+        result = run(shape, at: at, fault: fault)
+        assert result.fired >= 1, "no fault fired at write #{at}"
+
+        case wish do
+          :grammar ->
+            assert result.grammar == []
+
+          :equivalent ->
+            refute match?({:differs, _}, classify(clean, result)),
+                   "differs: #{inspect(classify(clean, result))}"
         end
       end
     end

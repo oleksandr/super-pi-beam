@@ -54,6 +54,59 @@ defmodule SuperPi.Durable.StorageTest do
     end
   end
 
+  describe "a rolled-back commit (R27)" do
+    # A rollback must leave no trace of the commit: no seq above the counter, no cached document
+    # value from it, and the staged documents it drained are still staged, readable, and written
+    # by the next commit.
+    test "leaves no cached value, keeps the staged document, and the next seq is fresh" do
+      conv = Storage.create_conversation!()
+      DeferredFlusher.stage_deferred("conversation", conv.id, "pi.live", %{"status" => "staged"})
+      counter = Storage.current_seq()
+
+      assert_raise RuntimeError, "boom", fn ->
+        Storage.commit(
+          fn seq ->
+            {:ok, _} = Doc.put_doc("conversation", conv.id, "pi.inbox", %{"queued" => [1]}, seq)
+            raise "boom"
+          end,
+          drain: {:conversation, conv.id}
+        )
+      end
+
+      assert Storage.current_seq() == counter
+      assert Doc.snapshot("conversation", conv.id, "pi.inbox") == %{"queued" => []}
+      assert Doc.snapshot("conversation", conv.id, "pi.live") == %{"status" => "staged"}
+
+      assert [{{"conversation", _, "pi.live", ""}, %{"status" => "staged"}}] =
+               :ets.tab2list(:super_pi_deferred_pending)
+
+      entry = Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => []})
+      assert entry.seq > counter
+      assert Doc.snapshot("conversation", conv.id, "pi.live") == %{"status" => "staged"}
+      assert :ets.tab2list(:super_pi_deferred_pending) == []
+      assert SuperPi.Durable.Invariants.check() == []
+    end
+  end
+
+  describe "a commit inside a commit that rolls back (7.13)" do
+    test "the cache keeps nothing that the inner commit wrote" do
+      conv = Storage.create_conversation!()
+
+      assert_raise RuntimeError, "boom", fn ->
+        Storage.commit(fn _seq ->
+          Storage.commit(fn seq ->
+            Doc.put_doc("conversation", conv.id, "pi.inbox", %{"queued" => [1]}, seq)
+          end)
+
+          assert Doc.snapshot("conversation", conv.id, "pi.inbox") == %{"queued" => [1]}
+          raise "boom"
+        end)
+      end
+
+      assert Doc.snapshot("conversation", conv.id, "pi.inbox") == %{"queued" => []}
+    end
+  end
+
   describe "Property-Based Tests: Storage, Rewindable Documents, Forks, and DeferredFlusher" do
     property "monotonic Seq strictly increases across arbitrary interleaved operations" do
       check all(
