@@ -7,6 +7,7 @@ defmodule SuperPi.MCP.StreamableHTTPTest do
   alias SuperPi.MCP.Transport.StreamableHTTP
   alias SuperPi.Plugins.Permissions
   alias SuperPi.TestSupport.FakeHTTPMCP, as: Fake
+  alias SuperPi.Testing.Clock, as: VirtualClock
   alias SuperPi.Tools
 
   @token_var "SUPER_PI_FAKE_MCP_TOKEN"
@@ -92,17 +93,19 @@ defmodule SuperPi.MCP.StreamableHTTPTest do
     end
 
     test "a request that gets 202 instead of an answer fails at once, not at its timeout" do
+      # The client arms its call timeout on the virtual clock, which never advances here.
+      # The error therefore cannot come from the timeout.
+      {:ok, _clock} = VirtualClock.start()
       fake = server()
       pid = client(fake)
       :ok = Client.await_ready(pid, 5_000)
-
-      started = System.monotonic_time(:millisecond)
 
       assert {:error, {:protocol_error, %{"message" => message}}} =
                Client.call_tool(pid, "silent", %{}, 30_000)
 
       assert message =~ "no response"
-      assert System.monotonic_time(:millisecond) - started < 5_000
+      assert VirtualClock.pending_timers() >= 1, "the call timeout was never armed"
+      assert SuperPi.Clock.monotonic_ms() == 0
     end
 
     test "a JSON-RPC error is a protocol error" do

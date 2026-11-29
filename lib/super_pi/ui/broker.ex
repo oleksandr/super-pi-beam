@@ -22,6 +22,8 @@ defmodule SuperPi.UI.Broker do
   restarts the turn elsewhere and the model asks again. Nothing is answered by default.
   """
 
+  alias SuperPi.Clock
+
   @scope :super_pi_pg
 
   @doc false
@@ -105,13 +107,13 @@ defmodule SuperPi.UI.Broker do
   defp outcome({:error, reason}), do: to_string(reason)
 
   defp deadline(:infinity), do: :infinity
-  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+  defp deadline(timeout), do: Clock.monotonic_ms() + timeout
 
   defp await(request_id, conversation_id, monitor, deadline) do
     wait =
       case deadline do
         :infinity -> :infinity
-        at -> max(at - System.monotonic_time(:millisecond), 0)
+        at -> max(at - Clock.monotonic_ms(), 0)
       end
 
     receive do

@@ -31,6 +31,7 @@ defmodule SuperPi.Telemetry do
 
   require OpenTelemetry.Tracer, as: Tracer
   alias OpenTelemetry.{Ctx, Span}
+  alias SuperPi.Clock
   import Telemetry.Metrics
 
   @type handle :: %{span: term(), token: term(), started: integer(), meta: map()}
@@ -59,7 +60,7 @@ defmodule SuperPi.Telemetry do
     parent_ctx = parent || Ctx.get_current()
     span = Tracer.start_span(parent_ctx, name, %{attributes: attributes})
     token = parent_ctx |> Tracer.set_current_span(span) |> Ctx.attach()
-    %{span: span, token: token, started: System.monotonic_time(), meta: attributes}
+    %{span: span, token: token, started: Clock.monotonic_native(), meta: attributes}
   end
 
   @doc """
@@ -76,7 +77,7 @@ defmodule SuperPi.Telemetry do
 
     Span.end_span(span)
     Ctx.detach(token)
-    System.monotonic_time() - started
+    Clock.monotonic_native() - started
   end
 
   # --- The conversation turn ---
@@ -108,7 +109,7 @@ defmodule SuperPi.Telemetry do
   """
   def llm_span(model, fun) do
     model = to_string(model)
-    started = System.monotonic_time()
+    started = Clock.monotonic_native()
 
     Tracer.with_span "chat #{model}", %{
       attributes: %{"gen_ai.request.model" => model, "gen_ai.operation.name" => "chat"}
@@ -126,7 +127,7 @@ defmodule SuperPi.Telemetry do
       :telemetry.execute(
         [:super_pi, :llm, :stop],
         %{
-          duration: System.monotonic_time() - started,
+          duration: Clock.monotonic_native() - started,
           input_tokens: in_tok,
           output_tokens: out_tok
         },
@@ -140,7 +141,7 @@ defmodule SuperPi.Telemetry do
   @doc "Runs `fun` inside a tool-call span. `fun` returns a tool result map; `\"is_error\"` marks failure."
   def tool_span(tool_name, fun) do
     tool = to_string(tool_name)
-    started = System.monotonic_time()
+    started = Clock.monotonic_native()
 
     Tracer.with_span "execute_tool #{tool}", %{
       attributes: %{"gen_ai.tool.name" => tool, "gen_ai.operation.name" => "execute_tool"}
@@ -152,7 +153,7 @@ defmodule SuperPi.Telemetry do
 
       :telemetry.execute(
         [:super_pi, :tool, :stop],
-        %{duration: System.monotonic_time() - started},
+        %{duration: Clock.monotonic_native() - started},
         %{tool: tool_label(tool), status: if(error?, do: "error", else: "ok")}
       )
 

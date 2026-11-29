@@ -16,6 +16,7 @@ defmodule SuperPi.Drain do
 
   require Logger
 
+  alias SuperPi.Clock
   alias SuperPi.Conversation.Locator
 
   @key {__MODULE__, :accepting}
@@ -41,7 +42,7 @@ defmodule SuperPi.Drain do
       "[Drain] node #{node()} stopped accepting work; waiting for running turns (up to #{timeout} ms)"
     )
 
-    wait(System.monotonic_time(:millisecond) + timeout)
+    wait(Clock.monotonic_ms() + timeout)
   end
 
   defp wait(deadline) do
@@ -51,7 +52,7 @@ defmodule SuperPi.Drain do
         :drained
 
       busy ->
-        if System.monotonic_time(:millisecond) >= deadline do
+        if Clock.monotonic_ms() >= deadline do
           Logger.warning(
             "[Drain] timeout with running turns on conversations #{inspect(busy)}; they resume elsewhere"
           )

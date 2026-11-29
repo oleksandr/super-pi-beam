@@ -3,6 +3,8 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   use GenServer
 
+  alias SuperPi.Clock
+
   @default_timeout_ms 10_000
   @default_cache_ttl_ms 60_000
   @expiry_margin_ms 30_000
@@ -20,7 +22,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   @impl true
   def handle_call({:token, command}, _from, cache) do
-    now = System.monotonic_time(:millisecond)
+    now = Clock.monotonic_ms()
 
     case Map.get(cache, command) do
       {token, expires_at} when now < expires_at ->
@@ -31,7 +33,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
           {:ok, token} ->
             case token_ttl_ms(token) do
               ttl when is_integer(ttl) and ttl > 0 ->
-                expires_at = System.monotonic_time(:millisecond) + ttl
+                expires_at = Clock.monotonic_ms() + ttl
                 {:reply, {:ok, token}, Map.put(cache, command, {token, expires_at})}
 
               0 ->
@@ -121,7 +123,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
       [_header, payload, _signature] ->
         with {:ok, decoded} <- Base.url_decode64(payload, padding: false),
              {:ok, %{"exp" => exp}} when is_integer(exp) <- Jason.decode(decoded) do
-          remaining = exp * 1_000 - System.system_time(:millisecond)
+          remaining = exp * 1_000 - Clock.system_ms()
 
           if remaining <= 0,
             do: :expired,

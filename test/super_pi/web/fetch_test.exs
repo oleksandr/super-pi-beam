@@ -359,17 +359,21 @@ defmodule SuperPi.Web.FetchTest do
     end
 
     test "the deadline ends a hung request" do
-      plug = fn conn ->
-        Process.sleep(5_000)
-        Plug.Conn.send_resp(conn, 200, "late")
-      end
+      test_pid = self()
 
-      started = System.monotonic_time(:millisecond)
+      # The plug never answers. Only the deadline can end the request, so a result proves it fired.
+      plug = fn conn ->
+        send(test_pid, :plug_entered)
+
+        receive do
+          :never_sent -> Plug.Conn.send_resp(conn, 200, "late")
+        end
+      end
 
       assert {:error, {:timeout, 200}} =
                Fetch.get("https://example.com/", opts(plug, timeout_ms: 200))
 
-      assert System.monotonic_time(:millisecond) - started < 2_000
+      assert_received :plug_entered
     end
   end
 

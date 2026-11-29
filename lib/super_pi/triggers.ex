@@ -32,6 +32,7 @@ defmodule SuperPi.Triggers do
 
   import Plug.Conn
 
+  alias SuperPi.Clock
   alias SuperPi.Schedule
   alias SuperPi.Workers.ScheduleRunWorker
 
@@ -102,7 +103,7 @@ defmodule SuperPi.Triggers do
     do: key != "" and String.length(key) <= @max_key_chars and String.printable?(key)
 
   defp enqueue(conn, s, body, key) do
-    now = DateTime.utc_now()
+    now = Clock.utc_now()
 
     # A delivery without a key is always a new run, so its job key is unique by construction.
     fire_at =

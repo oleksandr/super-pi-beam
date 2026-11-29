@@ -16,13 +16,14 @@ defmodule SuperPi.Event.Renderer.OpenAI do
   """
   @behaviour SuperPi.Event.Renderer
 
+  alias SuperPi.Clock
   alias SuperPi.Event
 
   @impl true
   def init(opts) do
     %{
       id: Keyword.fetch!(opts, :id),
-      created: Keyword.get_lazy(opts, :created, fn -> System.system_time(:second) end),
+      created: Keyword.get_lazy(opts, :created, fn -> Clock.system_seconds() end),
       model: Keyword.fetch!(opts, :model)
     }
   end

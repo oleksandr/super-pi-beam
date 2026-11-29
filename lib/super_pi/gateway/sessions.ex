@@ -13,6 +13,7 @@ defmodule SuperPi.Gateway.Sessions do
 
   import Ecto.Query
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.Schemas.Conversation
   alias SuperPi.Repo
 
@@ -56,7 +57,7 @@ defmodule SuperPi.Gateway.Sessions do
 
   defp create(principal, session_id, create_fun) do
     conv = create_fun.()
-    now = DateTime.utc_now()
+    now = Clock.utc_now()
 
     # `returning` tells us whether this call inserted the row. The affected-row count is not
     # reliable on SQLite when the connection is shared.
@@ -90,7 +91,7 @@ defmodule SuperPi.Gateway.Sessions do
 
   # Last-use time is kept to the minute, so a busy session does not write on every request.
   defp touch(principal, session_id) do
-    now = DateTime.utc_now()
+    now = Clock.utc_now()
     stale = DateTime.add(now, -60, :second)
 
     Repo.update_all(
@@ -108,7 +109,7 @@ defmodule SuperPi.Gateway.Sessions do
   def prune do
     ttl_days = Application.get_env(:super_pi, :gateway_session_ttl_days, 90)
     limit = Application.get_env(:super_pi, :gateway_session_limit, 100_000)
-    cutoff = DateTime.add(DateTime.utc_now(), -ttl_days * 86_400, :second)
+    cutoff = DateTime.add(Clock.utc_now(), -ttl_days * 86_400, :second)
 
     {expired, _} = Repo.delete_all(from(s in Row, where: s.last_used_at < ^cutoff))
 

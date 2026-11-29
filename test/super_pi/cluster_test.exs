@@ -360,11 +360,10 @@ defmodule SuperPi.ClusterTest do
       owner = Enum.find(peers, &(&1.node == node(pid)))
       wait_until(fn -> running_task?(owner, id) end, 20_000, "the turn to start")
 
-      started = System.monotonic_time(:millisecond)
+      # A virtual clock does not reach the peer nodes. The turn is known to be running, so the
+      # state after `drain` shows whether it waited.
       assert :drained = call(owner, SuperPi.Drain, :drain, [20_000])
-
-      assert System.monotonic_time(:millisecond) - started >= 500,
-             "drain returned before the turn finished"
+      refute running_task?(owner, id), "drain returned before the turn finished"
 
       assert_receive {:turn, {:ok, _}}, 5_000
       refute call(owner, SuperPi.Drain, :accepting?, [])

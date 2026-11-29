@@ -34,6 +34,7 @@ defmodule SuperPi.Web.Fetch do
   test offline) and `:unsafe_allow_local` (test only).
   """
 
+  alias SuperPi.Clock
   alias SuperPi.Env.SandboxRunner
   alias SuperPi.Web.{Extract, Policy}
 
@@ -79,11 +80,11 @@ defmodule SuperPi.Web.Fetch do
     max_bytes = opts |> Keyword.get(:max_bytes, @default_max_bytes) |> clamp(@hard_max_bytes)
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
     opts = Keyword.put(opts, :max_bytes, max_bytes)
-    started = System.monotonic_time(:millisecond)
+    started = Clock.monotonic_ms()
 
     case SandboxRunner.run_isolated(fn -> follow(url, opts, [], 0) end, timeout_ms: timeout_ms) do
       {:ok, {:ok, response}} ->
-        {:ok, Map.put(response, :duration_ms, System.monotonic_time(:millisecond) - started)}
+        {:ok, Map.put(response, :duration_ms, Clock.monotonic_ms() - started)}
 
       {:ok, {:error, reason}} ->
         {:error, reason}

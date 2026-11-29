@@ -7,6 +7,8 @@ defmodule SuperPi.CommandRunner.Default do
 
   @behaviour SuperPi.CommandRunner
 
+  alias SuperPi.Clock
+
   @impl true
   def run([exe | args], opts) do
     case System.find_executable(exe) do
@@ -18,7 +20,9 @@ defmodule SuperPi.CommandRunner.Default do
   defp open_and_collect(path, args, opts) do
     port = Port.open({:spawn_executable, path}, port_opts(args, opts))
     os_pid = os_pid(port)
-    # A timer message instead of a clock read: the wait ends on whichever message arrives first.
+
+    # A timer message instead of a clock read: the wait ends on whichever message arrives first. The
+    # timer goes through the Clock seam, so a test with a virtual clock controls the timeout too.
     ref = make_ref()
     timer = start_timer(Keyword.get(opts, :timeout, :infinity), ref)
 
@@ -55,7 +59,7 @@ defmodule SuperPi.CommandRunner.Default do
   defp start_timer(:infinity, _ref), do: nil
 
   defp start_timer(ms, ref) when is_integer(ms),
-    do: Process.send_after(self(), {:cmd_timeout, ref}, ms)
+    do: Clock.send_after(self(), {:cmd_timeout, ref}, ms)
 
   defp collect(port, os_pid, ref, acc) do
     receive do

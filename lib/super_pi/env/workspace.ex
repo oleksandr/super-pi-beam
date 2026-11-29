@@ -43,6 +43,7 @@ defmodule SuperPi.Env.Workspace do
   directory but is not sandboxed by this module; use an OS-level sandbox for untrusted commands.
   """
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.Doc
   alias SuperPi.Plugins.Permissions
 
@@ -293,7 +294,7 @@ defmodule SuperPi.Env.Workspace do
         )
 
     ttl = Application.get_env(:super_pi, :scratch_ttl_hours, 24) * 3600
-    now = System.os_time(:second)
+    now = Clock.system_seconds()
 
     for conv_dir <- ls_dirs(base), dir <- ls_dirs(conv_dir), stale?(dir, now, ttl), reduce: 0 do
       acc ->

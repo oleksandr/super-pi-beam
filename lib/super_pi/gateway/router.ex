@@ -10,6 +10,7 @@ defmodule SuperPi.Gateway.Router do
   import Plug.Conn
   require Logger
 
+  alias SuperPi.Clock
   alias SuperPi.Conversation.Machine
   alias SuperPi.Auth
   alias SuperPi.AI.Provider
@@ -122,7 +123,7 @@ defmodule SuperPi.Gateway.Router do
   forward("/mcp", to: SuperPi.MCP.HTTPPlug)
 
   get "/v1/models" do
-    now = System.system_time(:second)
+    now = Clock.system_seconds()
 
     models =
       Harness.list()
@@ -365,7 +366,7 @@ defmodule SuperPi.Gateway.Router do
 
   defp handle_title_generation(conn, messages, model, stream?) do
     cmpl_id = "chatcmpl-title-" <> SuperPi.Id.uuid7()
-    now = System.system_time(:second)
+    now = Clock.system_seconds()
     title_model = SuperPi.Harness.Defaults.default_model()
 
     title_text =
@@ -866,7 +867,7 @@ defmodule SuperPi.Gateway.Router do
           end
 
         cmpl_id = "chatcmpl-" <> SuperPi.Id.uuid7()
-        now = System.system_time(:second)
+        now = Clock.system_seconds()
 
         usage = if is_map(assistant_msg), do: Map.get(assistant_msg, "usage", %{}), else: %{}
         in_tok = Map.get(usage, "input_tokens", 0) || Map.get(usage, :input_tokens, 0) || 0
@@ -919,7 +920,7 @@ defmodule SuperPi.Gateway.Router do
 
   defp handle_streaming_completion(conn, conv_id, pid, user_prompt, model) do
     cmpl_id = "chatcmpl-" <> SuperPi.Id.uuid7()
-    created = System.system_time(:second)
+    created = Clock.system_seconds()
 
     # Ensure any prior subscription from keep-alive connection reuse is completely purged
     Phoenix.PubSub.unsubscribe(SuperPi.PubSub, "conversation:#{conv_id}")

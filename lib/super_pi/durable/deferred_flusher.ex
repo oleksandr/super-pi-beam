@@ -8,6 +8,7 @@ defmodule SuperPi.Durable.DeferredFlusher do
   """
   use GenServer
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.{Doc, Storage}
 
   @pending_ets :super_pi_deferred_pending
@@ -104,6 +105,6 @@ defmodule SuperPi.Durable.DeferredFlusher do
   end
 
   defp schedule_tick(interval) do
-    Process.send_after(self(), :flush_tick, interval)
+    Clock.send_after(self(), :flush_tick, interval)
   end
 end
