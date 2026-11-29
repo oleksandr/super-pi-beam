@@ -131,6 +131,12 @@ defmodule SuperPi.ProfilesTest do
     assert SuperPi.SessionModes.list(migrated)["currentModeId"] == "ask"
   end
 
+  test "lifecycle hooks follow the enforced mode, not a stored mode above the tool policy" do
+    agent = %{"executionMode" => "auto", "toolPolicy" => %{"executionMode" => "plan"}}
+
+    assert Extension.active([Permissions, SuperPi.Plugins.Hooks], agent) == [Permissions]
+  end
+
   defp switch(conv, mode, plan \\ nil),
     do:
       Profiles.execute_tool(

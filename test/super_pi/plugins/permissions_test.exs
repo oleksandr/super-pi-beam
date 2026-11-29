@@ -201,6 +201,87 @@ defmodule SuperPi.Plugins.PermissionsTest do
     end
   end
 
+  describe "gateway session mode" do
+    @opts Router.init([])
+
+    defp post_chat(model, text, headers) do
+      body =
+        Jason.encode!(%{
+          "model" => model,
+          "messages" => [%{"role" => "user", "content" => text}],
+          "stream" => false
+        })
+
+      conn(:post, "/v1/chat/completions", body)
+      |> put_req_header("content-type", "application/json")
+      |> then(fn c ->
+        Enum.reduce(headers, c, fn {k, v}, acc -> put_req_header(acc, k, v) end)
+      end)
+      |> Router.call(@opts)
+    end
+
+    defp session_agent(session) do
+      id = SuperPi.Gateway.Sessions.lookup(SuperPi.Auth.anonymous(), session)
+      Doc.snapshot("conversation", id, "pi.agent")
+    end
+
+    defp new_session, do: "mode-#{System.unique_integer([:positive])}"
+
+    test "a second request in the same conversation keeps the profile chosen by /plan" do
+      session = new_session()
+      headers = [{"x-session-id", session}]
+
+      post_chat("super-pi-code", "/plan", headers)
+      assert session_agent(session)["profile"] == "plan"
+
+      post_chat("super-pi-code", "hi", headers)
+      agent = session_agent(session)
+      assert agent["profile"] == "plan"
+      assert agent["toolPolicy"]["executionMode"] == "plan"
+    end
+
+    test "a header mode on a Profiles session selects the matching profile" do
+      # A model that is not a harness id leaves the stored agent as it is, so only the mode step
+      # can change the profile.
+      model = "gemini-3-flash-preview"
+      session = new_session()
+      post_chat(model, "hi", [{"x-session-id", session}])
+      assert session_agent(session)["profile"] == "build"
+
+      post_chat(model, "hi", [{"x-session-id", session}, {"x-super-pi-mode", "plan"}])
+
+      agent = session_agent(session)
+      assert agent["profile"] == "plan"
+      assert agent["executionMode"] == "plan"
+      assert agent["toolPolicy"]["executionMode"] == "plan"
+    end
+
+    test "a remote attach to a conversation from another interface applies the remote ceiling" do
+      # A model that is not a harness id leaves the stored agent as it is, so only the ceiling
+      # step can lower maxExecutionMode.
+      model = "gemini-3-flash-preview"
+
+      agent =
+        SuperPi.Harness.Code.agent_defaults(mode: "auto", model: model)
+        |> Map.merge(%{"workspacePaths" => [File.cwd!()], "maxExecutionMode" => "auto"})
+
+      conv = Storage.create_conversation!(agent: agent)
+      assert Doc.snapshot("conversation", conv.id, "pi.agent")["maxExecutionMode"] == "auto"
+
+      headers = [{"x-conversation-id", to_string(conv.id)}]
+      assert post_chat(model, "hi", headers).status == 200
+
+      stored = Doc.snapshot("conversation", conv.id, "pi.agent")
+      assert stored["maxExecutionMode"] == Permissions.remote_mode("auto")
+      assert SuperPi.ExecutionMode.rank_of(stored["executionMode"]) <= 1
+
+      post_chat(model, "/mode auto", headers)
+      stored = Doc.snapshot("conversation", conv.id, "pi.agent")
+      assert SuperPi.ExecutionMode.rank_of(stored["executionMode"]) <= 1
+      assert stored["toolPolicy"]["executionMode"] != "auto"
+    end
+  end
+
   describe "rpc session.open" do
     alias SuperPi.RPC.Server
 

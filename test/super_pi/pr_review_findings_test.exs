@@ -208,6 +208,26 @@ defmodule SuperPi.PrReviewFindingsTest do
       assert output =~ "unchanged"
     end
 
+    test "compares the target with the enforced mode, not a stored mode above the tool policy",
+         _context do
+      agent = SuperPi.Harness.Code.agent_defaults(mode: "plan", workspace_paths: [tmp_dir()])
+      conv = Storage.create_conversation!(agent: agent)
+      assert agent["toolPolicy"]["executionMode"] == "plan"
+
+      Storage.commit(fn seq ->
+        SuperPi.Durable.Doc.put_doc(
+          "conversation",
+          conv.id,
+          "pi.agent",
+          Map.put(agent, "executionMode", "auto"),
+          seq
+        )
+      end)
+
+      assert %{"is_error" => true, "output" => output} = switch(conv, "build")
+      assert output =~ "unchanged"
+    end
+
     test "does not ask when the target offers fewer tools", %{agent: agent} do
       {:ok, wide} = Profiles.select(agent, "wide")
       conv = Storage.create_conversation!(agent: wide)

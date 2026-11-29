@@ -267,7 +267,8 @@ defmodule SuperPi.Extension do
 
   # Lifecycle effects bypass the tool permission gate, so disable mutating hooks in read-only modes.
   def active(extensions, agent) do
-    if agent["executionMode"] == "plan" do
+    # The enforced mode, not the stored one: a stored mode above the tool policy is not in effect.
+    if SuperPi.ExecutionMode.enforce_policy(agent)["executionMode"] == "plan" do
       Enum.reject(extensions, fn ext ->
         {mod, _} = unpack_ext(ext)
 

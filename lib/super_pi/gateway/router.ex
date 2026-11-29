@@ -18,7 +18,10 @@ defmodule SuperPi.Gateway.Router do
   alias SuperPi.Event.Renderer
   alias SuperPi.Gateway.Sessions
   alias SuperPi.Durable.Schemas.Conversation
+  alias SuperPi.ExecutionMode
   alias SuperPi.Harness
+  alias SuperPi.Plugins.Permissions
+  alias SuperPi.SessionModes
   alias SuperPi.Repo
 
   plug(Plug.Logger, log: :debug)
@@ -206,24 +209,12 @@ defmodule SuperPi.Gateway.Router do
           |> SuperPi.Plugins.Permissions.apply_remote_mode(requested_mode)
 
         current_agent = SuperPi.Durable.Doc.snapshot("conversation", conv_id, "pi.agent") || %{}
-        current_model = Map.get(current_agent, "model")
 
         if new_session? do
           Storage.configure_agent!(conv_id, agent_cfg)
           seed_prior_messages(conv_id, messages)
         else
-          # If client switched model/harness, update durable pi.agent doc
-          if current_model != Map.get(agent_cfg, "model") or Harness.harness?(model) do
-            updated_agent = Map.merge(current_agent, agent_cfg)
-            Storage.configure_agent!(conv_id, updated_agent)
-          end
-
-          # A request that names a mode changes it for this session, within the ceiling.
-          if requested_mode do
-            Storage.configure_agent!(conv_id, %{
-              "executionMode" => Map.fetch!(agent_cfg, "executionMode")
-            })
-          end
+          attach_existing(conv_id, current_agent, agent_cfg, model, requested_mode)
         end
 
         # 3. Extract the active user prompt
@@ -275,6 +266,57 @@ defmodule SuperPi.Gateway.Router do
   end
 
   # --- Internal Helpers ---
+
+  # A request on an existing conversation never resets what the session already chose: the keys
+  # that `SessionModes.state/1` owns (profile, tool policy, mode) stay as they are. Every remote
+  # attach applies the remote ceiling, because a conversation from the CLI or RPC may carry a
+  # higher `maxExecutionMode`. A named mode goes through `SessionModes.select/2`.
+  defp attach_existing(conv_id, current_agent, agent_cfg, model, requested_mode) do
+    # `maxExecutionMode` is set below from the stored value, so a request cannot raise a lower one.
+    agent_cfg =
+      agent_cfg
+      |> Map.drop(Map.keys(SessionModes.state(agent_cfg)))
+      |> Map.drop(Map.keys(SessionModes.state(current_agent)))
+      |> Map.delete("maxExecutionMode")
+
+    if Map.get(current_agent, "model") != Map.get(agent_cfg, "model") or Harness.harness?(model) do
+      Storage.configure_agent!(conv_id, Map.merge(current_agent, agent_cfg))
+    end
+
+    agent = SuperPi.Durable.Doc.snapshot("conversation", conv_id, "pi.agent") || current_agent
+    ceiling = Permissions.remote_mode("auto")
+    capped = SessionModes.with_ceiling(agent, ceiling)
+
+    capped =
+      case select_requested_mode(capped, requested_mode) do
+        {:ok, selected} -> selected
+        :error -> capped
+      end
+
+    changes =
+      capped
+      |> SessionModes.state()
+      |> Map.put("maxExecutionMode", capped["maxExecutionMode"])
+
+    # A nil change deletes the key, so compare by lookup to skip a write that changes nothing.
+    if Enum.any?(changes, fn {key, value} -> Map.get(agent, key) != value end),
+      do: Storage.configure_agent!(conv_id, changes)
+  end
+
+  defp select_requested_mode(agent, requested) do
+    if ExecutionMode.normalize(requested) do
+      case SessionModes.select(agent, Permissions.remote_mode(requested)) do
+        {:ok, selected} ->
+          {:ok, selected}
+
+        {:error, reason} ->
+          Logger.warning("[Gateway] Requested mode ignored: #{reason}")
+          :error
+      end
+    else
+      :error
+    end
+  end
 
   # Mode that the caller asks for: `x-super-pi-mode` header or `execution_mode` body field.
   defp requested_mode(conn, params) do

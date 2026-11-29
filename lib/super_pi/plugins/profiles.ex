@@ -333,8 +333,9 @@ defmodule SuperPi.Plugins.Profiles do
   def execute_tool(_, _, _), do: :unhandled
 
   defp approve_switch(agent, target, args, ctx, settings) do
+    # Compare with the enforced mode: the stored one can sit above the tool policy.
     if ExecutionMode.rank_of(target["executionMode"]) >
-         ExecutionMode.rank_of(agent["executionMode"]) or
+         ExecutionMode.rank_of(ExecutionMode.enforce_policy(agent)["executionMode"]) or
          broader_tools?(get_in(agent, ["toolPolicy", "tools"]), target["toolPolicy"]["tools"]) do
       fields = %{
         "tool_name" => "switch_mode",
