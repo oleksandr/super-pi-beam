@@ -1,7 +1,9 @@
 defmodule SuperPi.CommandRules do
   @moduledoc "User-approved command prefixes, shared by conversations on this host."
 
+  alias SuperPi.Clock
   alias SuperPi.Discovery
+  alias SuperPi.Id
 
   def path(agent) do
     Path.join(agent["appDataDir"] || Discovery.default_app_data_dir(), "command-rules.json")
@@ -312,8 +314,8 @@ defmodule SuperPi.CommandRules do
     end
   end
 
-  # The one wall-clock read here. Lock mtime is wall time, so a seam clock would not help.
-  defp now_posix, do: System.os_time(:second)
+  # Lock mtime is wall time, so compare it with the clock's wall time.
+  defp now_posix, do: Clock.system_seconds()
 
   defp read(file) do
     case File.read(file) do
@@ -333,7 +335,7 @@ defmodule SuperPi.CommandRules do
   end
 
   defp atomic_write(file, rules) do
-    temp = file <> ".#{System.unique_integer([:positive])}.tmp"
+    temp = file <> ".#{Id.unique()}.tmp"
 
     try do
       with :ok <-
