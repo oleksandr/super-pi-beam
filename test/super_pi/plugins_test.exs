@@ -490,11 +490,14 @@ defmodule SuperPi.PluginsTest do
     alias SuperPi.Conversation.Machine
     alias SuperPi.Testing.CommandRunner, as: FakeRunner
     alias SuperPi.TestSupport.Faults
+    alias SuperPi.Testing.Wait
 
     setup do
       FakeRunner.install!()
       Process.flag(:trap_exit, true)
-      on_exit(fn -> FakeRunner.release() end)
+
+      # ExUnit stops the supervised fake before `on_exit` runs, so a release can find it gone.
+      on_exit(fn -> if Process.whereis(FakeRunner), do: FakeRunner.release() end)
       :ok
     end
 
@@ -524,7 +527,6 @@ defmodule SuperPi.PluginsTest do
           {:on_input, InlineBash, ["sh", "-c", "wait"], "run !{wait}"},
           {:after_run, AutoCommit, ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], "go"}
         ] do
-      @tag :known_bug
       test "R4: get_state is served while a #{hook} hook runs a command" do
         responder =
           if unquote(hook) == :before_tool,
@@ -546,7 +548,73 @@ defmodule SuperPi.PluginsTest do
       end
     end
 
-    @tag :known_bug
+    # {hook, plugin, blocked argv, input text, machine state while the hook runs}
+    @r4_hooks [
+      {:before_tool, GitCheckpoint, ["git", "stash", "create"], "go", :executing_tools},
+      {:on_input, InlineBash, ["sh", "-c", "wait"], "run !{wait}", :handling_input},
+      {:after_run, AutoCommit, ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], "go",
+       :settling_run}
+    ]
+
+    for {hook, plugin, argv, text, hook_state} <- @r4_hooks do
+      test "R4: get_state and cancel answer within 100 ms while a #{hook} hook runs" do
+        responder =
+          if unquote(hook) == :before_tool,
+            do: Faults.tool_then_text_responder("bash", %{}, "done"),
+            else: text_responder()
+
+        {pid, submit} = park_in_hook(unquote(plugin), unquote(argv), unquote(text), responder)
+
+        {micros, reply} = :timer.tc(fn -> Machine.get_state(pid) end)
+        assert {unquote(hook_state), %{active_hook: %{task: %Task{pid: hook_pid}}}} = reply
+        assert micros < 100_000, "get_state took #{div(micros, 1000)} ms"
+        assert Process.alive?(hook_pid)
+
+        Machine.cancel(pid)
+        assert {:ok, {:error, :cancelled}} = Task.yield(submit, 100)
+
+        # The cancel stopped the hook task, and the machine is free for the next turn.
+        Wait.await_down(hook_pid)
+        assert {:idle, %{active_hook: nil}} = Machine.get_state(pid)
+        FakeRunner.release()
+      end
+    end
+
+    test "R4: a steer is answered within 100 ms while a before_tool hook runs a command" do
+      {pid, submit} =
+        park_in_hook(
+          GitCheckpoint,
+          ["git", "stash", "create"],
+          "go",
+          Faults.tool_then_text_responder("bash", %{}, "done")
+        )
+
+      {micros, reply} =
+        :timer.tc(fn -> Machine.submit(pid, "change course", mode: :steer, timeout: 1_000) end)
+
+      assert reply == {:ok, :steered}
+      assert micros < 100_000, "the steer took #{div(micros, 1000)} ms"
+
+      FakeRunner.release()
+      assert {:ok, _message} = Task.await(submit, 10_000)
+    end
+
+    test "R4: a hook that raises in its task fails the turn and the machine stays up" do
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [Faults.RaiseBeforeTool],
+          llm_responder: Faults.tool_then_text_responder("bash", %{}, "done"),
+          tool_executor: &Faults.plain_tool_executor/3
+        )
+
+      assert {:error, reason} = Machine.safe_submit(pid, "go", timeout: 10_000)
+      assert inspect(reason) =~ "before_tool"
+      assert {:idle, %{active_hook: nil}} = Machine.get_state(pid)
+    end
+
     test "R4: cancel ends a turn that waits in a before_tool command" do
       {pid, submit} =
         park_in_hook(

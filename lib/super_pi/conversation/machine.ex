@@ -7,9 +7,10 @@ defmodule SuperPi.Conversation.Machine do
   ## States
   - `:recovering` — Runs `TaskEngine.reconcile_on_open!/1` on startup and transitions to `:idle`.
   - `:idle` — Accepts `submit/3` (`:queue`, `:steer`, `:write`) and manual `compact/2`.
+  - `:handling_input` — Runs `on_input` for a `:queue` or `:steer` submission. Ends in `:idle` or `:preparing_request`.
   - `:preparing_request` — Runs `before_agent_start`, derives context (`Context.derive/1`), runs `before_request` and `before_provider_request`.
   - `:streaming_llm` — Streams or invokes the configured `llm_responder` and normalizes events; handles mid-stream `:steer` preemption.
-  - `:executing_tools` — Runs tool calls one at a time: `before_tool` in the machine, then `wrap_tool` -> `SandboxRunner` -> `after_tool` in a task, so the machine still answers `cancel`, `steer` and `get_state` while a tool runs. Then `after_tools`. A `:steer` lets the running tool finish and skips the rest of the batch.
+  - `:executing_tools` — Runs tool calls one at a time: `before_tool`, then `wrap_tool` -> `SandboxRunner` -> `after_tool` in a task, so the machine still answers `cancel`, `steer` and `get_state` while a tool runs. Then `after_tools`. A `:steer` lets the running tool finish and skips the rest of the batch.
   - `:sleeping_backoff` — Pauses turn execution when provider rate-limits/retries occur (`TaskEngine.sleep_until/3`).
   - `:awaiting_children` — A tool result carried the `control` directive `%{"await" => ...}`
     (`delegate_subagent`). The durable task is `waiting` on its child tasks and the machine parks, like
@@ -21,6 +22,14 @@ defmodule SuperPi.Conversation.Machine do
     by the providers.
   - `:compacting` — Runs `before_compact` or default compaction and records `pi.compaction` with `head_entry_id`.
   - `:settling_run` — Runs `after_run` verification gate; either loops back to `:preparing_request` (`{:continue, prompt}`) or completes the durable `pi.generation` task and returns to `:idle`.
+
+  ## Hooks run outside the machine process
+  A hook can block: a shell hook, a `git` command, a disk scan. Every hook except `before_compact`
+  runs in an owned, unlinked task (`SandboxRunner.start_owned/1`, like a tool), and the machine
+  stays in its state until the task answers. It keeps handling `cancel`, `steer` and `get_state`
+  meanwhile. `cancel` kills the task, and with it the OS processes of its commands
+  (`SuperPi.CommandRunner.Default`). A hook violation (`Extension.Violation`) or a task that exits
+  fails the turn as before. `before_compact` still runs in the machine, inside manual compaction.
   """
 
   @behaviour :gen_statem
@@ -47,6 +56,9 @@ defmodule SuperPi.Conversation.Machine do
     :llm_deadline_timer,
     # %{task: Task.t(), call: tool_call} while a tool runs.
     :active_tool,
+    # %{task: Task.t(), next: term()} while a hook runs in its task. `next` says what the machine
+    # does with the result (`hook_done/3`).
+    :active_hook,
     # Retries of the current model call so far. The task state keeps it as "llm_retries".
     retry_count: 0,
     extensions: [],
@@ -348,6 +360,9 @@ defmodule SuperPi.Conversation.Machine do
 
   # --- State: :idle ---
 
+  # `:handling_input` is not a turn: no live state, no turn end.
+  def handle_event(:enter, :handling_input, :idle, _data), do: :keep_state_and_data
+
   def handle_event(:enter, _old_state, :idle, %__MODULE__{} = data) do
     publish_live_state(data, "idle")
     publish_turn_end(data)
@@ -375,6 +390,28 @@ defmodule SuperPi.Conversation.Machine do
     if data.stop_when_done and not is_nil(data.turn_task_id),
       do: {:stop, :normal, reset},
       else: {:keep_state, reset}
+  end
+
+  # The result of a hook task (`start_hook/3`), in whatever state the machine waits.
+  def handle_event(
+        :info,
+        {ref, result},
+        _state,
+        %__MODULE__{active_hook: %{task: %Task{ref: ref}, next: next}} = data
+      ) do
+    Process.demonitor(ref, [:flush])
+    hook_done(next, result, %__MODULE__{data | active_hook: nil})
+  end
+
+  # `guard_hooks/1` rescues a raise inside the task. An exit or a kill ends the task without a result.
+  def handle_event(
+        :info,
+        {:DOWN, ref, :process, _pid, reason},
+        _state,
+        %__MODULE__{active_hook: %{task: %Task{ref: ref}, next: next}} = data
+      ) do
+    violation = %RuntimeError{message: "hook task exited: #{inspect(reason)}"}
+    hook_done(next, {:violation, violation}, %__MODULE__{data | active_hook: nil})
   end
 
   def handle_event({:call, from}, :get_state, state, data) do
@@ -417,6 +454,22 @@ defmodule SuperPi.Conversation.Machine do
     shutdown_task(data.active_llm_task)
     data = clear_llm_call(data)
 
+    # Killing a hook task ends the OS processes of its commands. A `before_tool` hook has no result
+    # for its call yet, like a running tool.
+    hook_call =
+      case data.active_hook do
+        %{task: task, next: next} ->
+          shutdown_task(task)
+
+          case next do
+            {:before_tool, tc, _ctx} -> [tc]
+            _ -> []
+          end
+
+        nil ->
+          []
+      end
+
     # Killing the tool task ends its sandbox task and the OS processes under it.
     running_call =
       case data.active_tool do
@@ -426,7 +479,7 @@ defmodule SuperPi.Conversation.Machine do
 
         nil ->
           []
-      end
+      end ++ hook_call
 
     record_skipped_results(
       data.conversation_id,
@@ -461,6 +514,7 @@ defmodule SuperPi.Conversation.Machine do
          active_task_id: nil,
          active_llm_task: nil,
          active_tool: nil,
+         active_hook: nil,
          pending_tool_calls: [],
          completed_tool_results: [],
          await: nil,
@@ -488,64 +542,16 @@ defmodule SuperPi.Conversation.Machine do
       when mode in [:queue, :steer] do
     ctx = hook_ctx(data)
 
-    case guard_hooks(fn -> Extension.run_on_input(active_extensions(data), raw_text, ctx) end) do
-      {:violation, e} ->
-        # No turn has started, so there is nothing to fail: the caller gets the error.
-        publish_violation(data, e)
-        {:keep_state_and_data, [{:reply, from, {:error, Exception.message(e)}}]}
-
-      {:ok, {:error, message}} ->
-        {:keep_state_and_data, [{:reply, from, {:error, message}}]}
-
-      {:ok, :handled} ->
-        {:keep_state_and_data, [{:reply, from, {:ok, :handled_by_extension}}]}
-
-      {:ok, {:continue, transformed_text, media}} ->
-        content_items =
-          [%{"type" => "text", "text" => transformed_text}] ++
-            case media do
-              m when is_list(m) -> m
-              _ -> []
-            end
-
-        Storage.append_entry!(data.conversation_id, "pi.message", %{
-          "role" => "user",
-          "content" => content_items
-        })
-
-        {:ok, gen_task} =
-          TaskEngine.create_task(data.conversation_id, "pi.generation", %{
-            "prompt" => transformed_text
-          })
-
-        {:ok, running_task} = TaskEngine.start_task(gen_task.id, hold: true)
-        Logger.metadata(task_id: running_task.id)
-
-        # The turn span is current in this process until the conversation is idle again.
-        turn_span =
-          SuperPi.Telemetry.turn_start(
-            data.conversation_id,
-            running_task.id,
-            Keyword.get(submit_opts, :otel_ctx)
-          )
-
-        next_data = %__MODULE__{
-          data
-          | turn_span: turn_span,
-            turn_task_id: running_task.id,
-            turn_status: :ok,
-            active_task_id: running_task.id,
-            reply_from: from,
-            steer_preempted: false
-        }
-
-        Event.publish(
-          Event.turn_started(data.conversation_id, running_task.id, Storage.current_seq())
-        )
-
-        {:next_state, :preparing_request, next_data, [{:next_event, :internal, :prepare}]}
-    end
+    # `reply_from` lets `cancel` answer the caller while `on_input` runs.
+    {:next_state, :handling_input,
+     start_hook(
+       %__MODULE__{data | reply_from: from},
+       {:input, submit_opts},
+       fn -> Extension.run_on_input(active_extensions(data), raw_text, ctx) end
+     )}
   end
+
+  def handle_event(:enter, _old_state, :handling_input, _data), do: :keep_state_and_data
 
   def handle_event({:call, from}, {:compact, opts}, :idle, %__MODULE__{} = data) do
     {:next_state, :compacting, %__MODULE__{data | reply_from: from},
@@ -630,13 +636,10 @@ defmodule SuperPi.Conversation.Machine do
 
     agent_doc = Doc.snapshot("conversation", data.conversation_id, "pi.agent") || %{}
 
-    case guard_hooks(fn -> Extension.run_agent_start(active_extensions(data), agent_doc, ctx) end) do
-      {:ok, {stored_agent, mutated_agent}} ->
-        prepare_request(data, ctx, agent_doc, stored_agent, mutated_agent)
-
-      {:violation, e} ->
-        fail_on_violation(data, e)
-    end
+    {:keep_state,
+     start_hook(data, {:agent_start, ctx, agent_doc}, fn ->
+       Extension.run_agent_start(active_extensions(data), agent_doc, ctx)
+     end)}
   end
 
   # --- State: :streaming_llm ---
@@ -710,12 +713,10 @@ defmodule SuperPi.Conversation.Machine do
         end
 
         # `after_response` runs before tool dispatch: what it returns is stored and dispatched.
-        case guard_hooks(fn ->
-               Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx)
-             end) do
-          {:ok, assistant_msg} -> handle_response(next_data, assistant_msg, usage)
-          {:violation, e} -> fail_on_violation(next_data, e)
-        end
+        {:keep_state,
+         start_hook(next_data, {:after_response, usage}, fn ->
+           Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx)
+         end)}
 
       {:retry_after, delay_ms} ->
         if next_data.retry_count < SuperPi.AI.Retry.max_retries() do
@@ -915,31 +916,10 @@ defmodule SuperPi.Conversation.Machine do
     if has_terminate? do
       {:next_state, :settling_run, data, [{:next_event, :internal, :settle}]}
     else
-      after_tools_res =
-        guard_hooks(fn -> Extension.run_after_tools(active_extensions(data), results, ctx) end)
-
-      case after_tools_res do
-        {:violation, e} ->
-          fail_on_violation(data, e)
-
-        {:ok, {:steer, steer_msg}} ->
-          Storage.append_entry!(data.conversation_id, "pi.message", %{
-            "role" => "user",
-            "content" => [%{"type" => "text", "text" => steer_msg}]
-          })
-
-          next_after_tools(data)
-
-        {:ok, {:handoff, handoff_cfg}} ->
-          Storage.configure_agent!(data.conversation_id, handoff_cfg)
-          next_after_tools(data)
-
-        {:ok, :terminate} ->
-          {:next_state, :settling_run, data, [{:next_event, :internal, :settle}]}
-
-        {:ok, :continue} ->
-          next_after_tools(data)
-      end
+      {:keep_state,
+       start_hook(data, :after_tools, fn ->
+         Extension.run_after_tools(active_extensions(data), results, ctx)
+       end)}
     end
   end
 
@@ -956,68 +936,10 @@ defmodule SuperPi.Conversation.Machine do
     raw_args = Map.get(tc, "arguments", %{})
     data = %__MODULE__{data | pending_tool_calls: rest}
 
-    before_tool_res =
-      guard_hooks(fn ->
-        Extension.run_before_tool(active_extensions(data), tool_name, raw_args, ctx)
-      end)
-
-    case before_tool_res do
-      {:violation, e} ->
-        fail_on_violation_with_open_calls(data, [tc | rest], e)
-
-      {:ok, {:block, reason}} ->
-        Event.publish(
-          Event.tool_blocked(data.conversation_id, data.turn_task_id, tool_id, tool_name, reason)
-        )
-
-        finish_tool(data, %{
-          "tool_call_id" => tool_id,
-          "name" => tool_name,
-          "is_error" => true,
-          "output" => "Blocked by extension: #{reason}",
-          "structured_output" => nil,
-          "details" => %{"blocked" => true}
-        })
-
-      {:ok, decision} when elem(decision, 0) in [:allow, :allow_overwritten] ->
-        {validated_args, overwritten_keys} =
-          case decision do
-            {:allow, a} -> {a, []}
-            {:allow_overwritten, a, keys} -> {a, keys}
-          end
-
-        Event.publish(
-          Event.tool_started(
-            data.conversation_id,
-            data.turn_task_id,
-            tool_id,
-            tool_name,
-            validated_args,
-            overwritten_keys
-          )
-        )
-
-        log_metadata = Logger.metadata()
-        otel_ctx = SuperPi.Telemetry.current_ctx()
-
-        task =
-          SandboxRunner.start_owned(fn ->
-            Logger.metadata(log_metadata)
-            SuperPi.Telemetry.attach(otel_ctx)
-
-            run_tool_pipeline(
-              data,
-              tool_id,
-              tool_name,
-              validated_args,
-              overwritten_keys,
-              ctx,
-              {log_metadata, otel_ctx}
-            )
-          end)
-
-        {:keep_state, %__MODULE__{data | active_tool: %{task: task, call: tc}}}
-    end
+    {:keep_state,
+     start_hook(data, {:before_tool, tc, ctx}, fn ->
+       Extension.run_before_tool(active_extensions(data), tool_name, raw_args, ctx)
+     end)}
   end
 
   def handle_event(
@@ -1082,21 +1004,10 @@ defmodule SuperPi.Conversation.Machine do
     ctx = hook_ctx(data)
     summary = %{last_message: data.last_assistant_message, conversation_id: data.conversation_id}
 
-    case guard_hooks(fn -> Extension.run_after_run(active_extensions(data), summary, ctx) end) do
-      {:violation, e} ->
-        fail_on_violation(data, e)
-
-      {:ok, {:continue, verification_prompt}} ->
-        Storage.append_entry!(data.conversation_id, "pi.message", %{
-          "role" => "user",
-          "content" => [%{"type" => "text", "text" => verification_prompt}]
-        })
-
-        {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
-
-      {:ok, :accept} ->
-        complete_run(data)
-    end
+    {:keep_state,
+     start_hook(data, :after_run, fn ->
+       Extension.run_after_run(active_extensions(data), summary, ctx)
+     end)}
   end
 
   def handle_event(:internal, :settle, :settling_run, %__MODULE__{} = data) do
@@ -1238,12 +1149,10 @@ defmodule SuperPi.Conversation.Machine do
 
     derived = Context.derive(data.conversation_id, {visible ++ List.wrap(system_entry), graph})
 
-    case guard_hooks(fn ->
-           Extension.run_before_request(active_extensions(data), derived, ctx)
-         end) do
-      {:ok, derived} -> dispatch_request(data, ctx, mutated_agent, derived)
-      {:violation, e} -> fail_on_violation(data, e)
-    end
+    {:keep_state,
+     start_hook(data, {:before_request, ctx, mutated_agent}, fn ->
+       Extension.run_before_request(active_extensions(data), derived, ctx)
+     end)}
   end
 
   defp dispatch_request(data, ctx, mutated_agent, derived) do
@@ -1258,39 +1167,10 @@ defmodule SuperPi.Conversation.Machine do
       json_schema: Map.get(mutated_agent, "jsonSchema")
     }
 
-    hook_result =
-      guard_hooks(fn ->
-        Extension.run_before_provider_request(active_extensions(data), provider_payload, ctx)
-      end)
-
-    case hook_result do
-      {:violation, e} ->
-        fail_on_violation(data, e)
-
-      {:ok, {:ok, final_payload}} ->
-        checkpoint =
-          if data.active_task_id,
-            do:
-              data.active_task_id
-              |> TaskEngine.checkpoint_task("streaming_llm", %{
-                "model" => final_payload.model,
-                "llm_retries" => data.retry_count
-              })
-              |> check_task(data.active_task_id, "checkpoint"),
-            else: :ok
-
-        case checkpoint do
-          :ok ->
-            {:next_state, :streaming_llm, data,
-             [{:next_event, :internal, {:invoke_llm, final_payload}}]}
-
-          {:error, reason} ->
-            finish_run_with_error(data, {:task_transition_failed, reason})
-        end
-
-      {:ok, {:abort, reason}} ->
-        finish_run_with_error(data, reason)
-    end
+    {:keep_state,
+     start_hook(data, :provider_request, fn ->
+       Extension.run_before_provider_request(active_extensions(data), provider_payload, ctx)
+     end)}
   end
 
   # Stores the assistant message (as `after_response` left it) and dispatches its tool calls.
@@ -1345,6 +1225,271 @@ defmodule SuperPi.Conversation.Machine do
       true ->
         {:next_state, :settling_run, next_data, [{:next_event, :internal, :verify_run}]}
     end
+  end
+
+  # Runs a hook in an owned, unlinked task, so the machine keeps handling `cancel`, `steer` and
+  # `get_state` while the hook blocks. `next` tells `hook_done/3` what to do with the result. The
+  # caller returns the new data in a `:keep_state` or `:next_state` tuple and waits for the result.
+  defp start_hook(%__MODULE__{} = data, next, fun) do
+    log_metadata = Logger.metadata()
+    otel_ctx = SuperPi.Telemetry.current_ctx()
+
+    task =
+      SandboxRunner.start_owned(fn ->
+        Logger.metadata(log_metadata)
+        SuperPi.Telemetry.attach(otel_ctx)
+        guard_hooks(fun)
+      end)
+
+    %__MODULE__{data | active_hook: %{task: task, next: next}}
+  end
+
+  # Continues after a hook task. `result` is `{:ok, value}` or `{:violation, exception}`, as
+  # `guard_hooks/1` returns it. `data` is current: a steer may have arrived while the hook ran.
+  defp hook_done({:input, submit_opts}, result, %__MODULE__{reply_from: from} = data) do
+    data = %__MODULE__{data | reply_from: nil}
+
+    case result do
+      {:violation, e} ->
+        # No turn has started, so there is nothing to fail: the caller gets the error.
+        publish_violation(data, e)
+        {:next_state, :idle, data, [{:reply, from, {:error, Exception.message(e)}}]}
+
+      {:ok, {:error, message}} ->
+        {:next_state, :idle, data, [{:reply, from, {:error, message}}]}
+
+      {:ok, :handled} ->
+        {:next_state, :idle, data, [{:reply, from, {:ok, :handled_by_extension}}]}
+
+      {:ok, {:continue, transformed_text, media}} ->
+        start_turn(data, from, submit_opts, transformed_text, media)
+    end
+  end
+
+  defp hook_done({:agent_start, ctx, agent_doc}, result, data) do
+    case result do
+      {:ok, {stored_agent, mutated_agent}} ->
+        prepare_request(data, ctx, agent_doc, stored_agent, mutated_agent)
+
+      {:violation, e} ->
+        fail_on_violation(data, e)
+    end
+  end
+
+  defp hook_done({:before_request, ctx, mutated_agent}, result, data) do
+    case result do
+      {:ok, derived} -> dispatch_request(data, ctx, mutated_agent, derived)
+      {:violation, e} -> fail_on_violation(data, e)
+    end
+  end
+
+  defp hook_done(:provider_request, result, data) do
+    case result do
+      {:violation, e} ->
+        fail_on_violation(data, e)
+
+      {:ok, {:ok, final_payload}} ->
+        checkpoint =
+          if data.active_task_id,
+            do:
+              data.active_task_id
+              |> TaskEngine.checkpoint_task("streaming_llm", %{
+                "model" => final_payload.model,
+                "llm_retries" => data.retry_count
+              })
+              |> check_task(data.active_task_id, "checkpoint"),
+            else: :ok
+
+        case checkpoint do
+          :ok ->
+            {:next_state, :streaming_llm, data,
+             [{:next_event, :internal, {:invoke_llm, final_payload}}]}
+
+          {:error, reason} ->
+            finish_run_with_error(data, {:task_transition_failed, reason})
+        end
+
+      {:ok, {:abort, reason}} ->
+        finish_run_with_error(data, reason)
+    end
+  end
+
+  defp hook_done({:after_response, usage}, result, data) do
+    case result do
+      {:ok, assistant_msg} -> handle_response(data, assistant_msg, usage)
+      {:violation, e} -> fail_on_violation(data, e)
+    end
+  end
+
+  defp hook_done({:before_tool, tc, ctx}, result, data) do
+    tool_name = Map.get(tc, "name", "unknown")
+    tool_id = Map.get(tc, "id", "call_0")
+
+    case result do
+      {:violation, e} ->
+        fail_on_violation_with_open_calls(data, [tc | data.pending_tool_calls], e)
+
+      {:ok, {:block, reason}} ->
+        Event.publish(
+          Event.tool_blocked(data.conversation_id, data.turn_task_id, tool_id, tool_name, reason)
+        )
+
+        finish_tool(data, %{
+          "tool_call_id" => tool_id,
+          "name" => tool_name,
+          "is_error" => true,
+          "output" => "Blocked by extension: #{reason}",
+          "structured_output" => nil,
+          "details" => %{"blocked" => true}
+        })
+
+      {:ok, decision} when elem(decision, 0) in [:allow, :allow_overwritten] ->
+        {validated_args, overwritten_keys} =
+          case decision do
+            {:allow, a} -> {a, []}
+            {:allow_overwritten, a, keys} -> {a, keys}
+          end
+
+        start_tool(data, tc, ctx, validated_args, overwritten_keys)
+    end
+  end
+
+  defp hook_done(:after_tools, result, data) do
+    case result do
+      {:violation, e} ->
+        fail_on_violation(data, e)
+
+      {:ok, {:steer, steer_msg}} ->
+        Storage.append_entry!(data.conversation_id, "pi.message", %{
+          "role" => "user",
+          "content" => [%{"type" => "text", "text" => steer_msg}]
+        })
+
+        next_after_tools(data)
+
+      {:ok, {:handoff, handoff_cfg}} ->
+        Storage.configure_agent!(data.conversation_id, handoff_cfg)
+        next_after_tools(data)
+
+      {:ok, :terminate} ->
+        {:next_state, :settling_run, data, [{:next_event, :internal, :settle}]}
+
+      {:ok, :continue} ->
+        next_after_tools(data)
+    end
+  end
+
+  defp hook_done(:after_run, result, data) do
+    case result do
+      {:violation, e} ->
+        fail_on_violation(data, e)
+
+      {:ok, {:continue, verification_prompt}} ->
+        Storage.append_entry!(data.conversation_id, "pi.message", %{
+          "role" => "user",
+          "content" => [%{"type" => "text", "text" => verification_prompt}]
+        })
+
+        {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
+
+      {:ok, :accept} ->
+        complete_run(data)
+    end
+  end
+
+  defp hook_done(:on_yield, result, data) do
+    case result do
+      {:ok, :ok} ->
+        {:next_state, :awaiting_children, data, [{:next_event, :internal, :await_check}]}
+
+      {:violation, e} ->
+        fail_on_violation(data, e)
+    end
+  end
+
+  # Stores the (transformed) user message, creates and starts the `pi.generation` task and begins
+  # the turn at `:preparing_request`. `from` is the submit caller.
+  defp start_turn(%__MODULE__{} = data, from, submit_opts, text, media) do
+    content_items =
+      [%{"type" => "text", "text" => text}] ++
+        case media do
+          m when is_list(m) -> m
+          _ -> []
+        end
+
+    Storage.append_entry!(data.conversation_id, "pi.message", %{
+      "role" => "user",
+      "content" => content_items
+    })
+
+    {:ok, gen_task} =
+      TaskEngine.create_task(data.conversation_id, "pi.generation", %{"prompt" => text})
+
+    # `hold: true` keeps the lease token in this process, so a lost lease fences the machine.
+    {:ok, running_task} = TaskEngine.start_task(gen_task.id, hold: true)
+    Logger.metadata(task_id: running_task.id)
+
+    # The turn span is current in this process until the conversation is idle again.
+    turn_span =
+      SuperPi.Telemetry.turn_start(
+        data.conversation_id,
+        running_task.id,
+        Keyword.get(submit_opts, :otel_ctx)
+      )
+
+    next_data = %__MODULE__{
+      data
+      | turn_span: turn_span,
+        turn_task_id: running_task.id,
+        turn_status: :ok,
+        active_task_id: running_task.id,
+        reply_from: from,
+        steer_preempted: false
+    }
+
+    Event.publish(
+      Event.turn_started(data.conversation_id, running_task.id, Storage.current_seq())
+    )
+
+    {:next_state, :preparing_request, next_data, [{:next_event, :internal, :prepare}]}
+  end
+
+  # Starts the tool task of a call that `before_tool` allowed.
+  defp start_tool(%__MODULE__{} = data, tc, ctx, validated_args, overwritten_keys) do
+    tool_name = Map.get(tc, "name", "unknown")
+    tool_id = Map.get(tc, "id", "call_0")
+
+    Event.publish(
+      Event.tool_started(
+        data.conversation_id,
+        data.turn_task_id,
+        tool_id,
+        tool_name,
+        validated_args,
+        overwritten_keys
+      )
+    )
+
+    log_metadata = Logger.metadata()
+    otel_ctx = SuperPi.Telemetry.current_ctx()
+
+    task =
+      SandboxRunner.start_owned(fn ->
+        Logger.metadata(log_metadata)
+        SuperPi.Telemetry.attach(otel_ctx)
+
+        run_tool_pipeline(
+          data,
+          tool_id,
+          tool_name,
+          validated_args,
+          overwritten_keys,
+          ctx,
+          {log_metadata, otel_ctx}
+        )
+      end)
+
+    {:keep_state, %__MODULE__{data | active_tool: %{task: task, call: tc}}}
   end
 
   # Extension runners raise `Extension.Violation` (or `ArgumentError` for a bad config) when a plugin
@@ -1529,15 +1674,10 @@ defmodule SuperPi.Conversation.Machine do
       policy: data.await["policy"]
     }
 
-    case guard_hooks(fn ->
-           Extension.run_on_yield(active_extensions(data), info, hook_ctx(data))
-         end) do
-      {:ok, :ok} ->
-        {:next_state, :awaiting_children, data, [{:next_event, :internal, :await_check}]}
-
-      {:violation, e} ->
-        fail_on_violation(data, e)
-    end
+    {:keep_state,
+     start_hook(data, :on_yield, fn ->
+       Extension.run_on_yield(active_extensions(data), info, hook_ctx(data))
+     end)}
   end
 
   # --- Subagents ---

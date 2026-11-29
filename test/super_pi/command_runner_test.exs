@@ -3,6 +3,7 @@ defmodule SuperPi.CommandRunnerTest do
 
   alias SuperPi.CommandRunner
   alias SuperPi.Testing.CommandRunner, as: Fake
+  alias SuperPi.Testing.Wait
 
   describe "default implementation" do
     test "returns exit status and merged output" do
@@ -30,6 +31,36 @@ defmodule SuperPi.CommandRunnerTest do
       assert {:error, :timeout} = CommandRunner.run(["sh", "-c", "sleep 30"], timeout: 100)
       # The timer message must not leak into the caller's mailbox.
       refute_received {:cmd_timeout, _}
+    end
+
+    test "kills the command when the calling process dies" do
+      file = Path.join(System.tmp_dir!(), "cr_pid_#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(file) end)
+
+      caller =
+        spawn(fn ->
+          CommandRunner.run(["sh", "-c", "echo $$ > #{file}; exec sleep 30"])
+        end)
+
+      os_pid =
+        Wait.eventually(fn ->
+          case File.read(file) do
+            {:ok, text} -> if String.ends_with?(text, "\n"), do: String.trim(text)
+            _ -> nil
+          end
+        end)
+
+      assert {_out, 0} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+
+      Process.exit(caller, :kill)
+
+      # The watcher process of the runner ends the command a moment after the caller is gone.
+      Wait.eventually(fn ->
+        match?(
+          {_out, code} when code != 0,
+          System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+        )
+      end)
     end
 
     test "a missing executable is an error, not a raise" do

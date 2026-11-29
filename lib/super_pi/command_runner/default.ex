@@ -2,7 +2,9 @@ defmodule SuperPi.CommandRunner.Default do
   @moduledoc """
   Runs commands through an Erlang port. Keeps the behaviour the plugins had before the seam:
   stderr merged into the output (unless `stderr: :inherit`) and the whole process tree killed on
-  timeout.
+  timeout. A watcher process also kills the process tree when the calling process dies before the
+  command ends, for example when the machine cancels a hook task. Closing the port alone does not
+  stop a command that keeps running.
   """
 
   @behaviour SuperPi.CommandRunner
@@ -20,6 +22,7 @@ defmodule SuperPi.CommandRunner.Default do
   defp open_and_collect(path, args, opts) do
     port = Port.open({:spawn_executable, path}, port_opts(args, opts))
     os_pid = os_pid(port)
+    watcher = start_watcher(os_pid)
 
     # A timer message instead of a clock read: the wait ends on whichever message arrives first. The
     # timer goes through the Clock seam, so a test with a virtual clock controls the timeout too.
@@ -29,11 +32,27 @@ defmodule SuperPi.CommandRunner.Default do
     try do
       collect(port, os_pid, ref, "")
     after
+      send(watcher, :done)
       if timer, do: Process.cancel_timer(timer)
       flush_timeout(ref)
     end
   rescue
     e in ErlangError -> {:error, e.original}
+  end
+
+  # Not linked: it must outlive the caller long enough to kill the command. It ends when the
+  # command is over (`:done`) or after it has killed the tree.
+  defp start_watcher(os_pid) do
+    owner = self()
+
+    spawn(fn ->
+      owner_ref = Process.monitor(owner)
+
+      receive do
+        :done -> :ok
+        {:DOWN, ^owner_ref, :process, _pid, _reason} -> kill_process_tree(os_pid)
+      end
+    end)
   end
 
   defp port_opts(args, opts) do
