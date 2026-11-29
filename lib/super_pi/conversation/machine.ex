@@ -35,6 +35,7 @@ defmodule SuperPi.Conversation.Machine do
   @behaviour :gen_statem
 
   @steer_skip_text "Tool call skipped: the user steered the conversation."
+  @cancel_tool_text "Tool call cancelled by the user."
   @violation_skip_text "Tool call skipped: an extension failed."
 
   require Logger
@@ -68,6 +69,9 @@ defmodule SuperPi.Conversation.Machine do
     steer_preempted: false,
     # Steer texts, newest first, stored when the running step ends (`flush_steer_messages/1`).
     steer_messages: [],
+    # `:write` texts that arrived while a tool call had no result yet, newest first. They are stored
+    # once the batch has its results (`flush_deferred_writes/1`).
+    deferred_writes: [],
     last_assistant_message: nil,
     reply_from: nil,
     turn_span: nil,
@@ -168,6 +172,11 @@ defmodule SuperPi.Conversation.Machine do
   @doc """
   Submits user input with mode `:queue` (default), `:steer` (preempts active tool batch/stream), or `:write` (passive append).
 
+  A `:write` while a tool call has no result yet replies at once with
+  `{:ok, %{mode: :write, entry_id: nil, deferred: true}}`. The text is stored when the batch has
+  its results, so no user entry sits between a tool call and its result. A machine that stops
+  before that loses the text, like a `:steer` text.
+
   The call stays synchronous: a `:queue` submit replies when its turn ends. Two options make a
   retry safe (`R5`):
 
@@ -243,9 +252,12 @@ defmodule SuperPi.Conversation.Machine do
   # A turn parked on its children (`waiting`) is parked again. One that the children woke while no
   # machine ran (`pending`, phase `awaiting_children`) goes on with their results.
   #
-  # A turn that sleeps in a provider backoff (`sleeping`) is left to its wake job while the wake
-  # time is ahead. When the time has passed (on `SuperPi.Clock`), the job did not run yet or it ran
-  # without a machine, so the turn resumes now. The task keeps its retry count ("llm_retries").
+  # A turn that sleeps in a provider backoff (`sleeping`) whose wake time has passed (on
+  # `SuperPi.Clock`) resumes now: the wake job did not run yet, or it ran without a machine. The
+  # task keeps its retry count ("llm_retries"). When the wake time is still ahead, the machine
+  # sleeps on the task again and arms its own wake timer for the time that is left, so the turn
+  # does not depend on the wake job alone. The job and the timer can both fire: the first one
+  # starts the task, the other finds it started and does nothing.
   defp resume_or_idle(%__MODULE__{} = data) do
     resume? = Application.get_env(:super_pi, :resume_pending_turns, true)
     parked = if resume?, do: TaskEngine.next_waiting_generation(data.conversation_id)
@@ -256,6 +268,18 @@ defmodule SuperPi.Conversation.Machine do
           TaskEngine.next_due_sleeping_generation(data.conversation_id, Clock.utc_now())
       end
 
+    sleeping =
+      if resume? and is_nil(parked) and is_nil(pending),
+        do: TaskEngine.next_sleeping_generation(data.conversation_id)
+
+    cond do
+      parked || pending -> resume_task(data, parked, pending)
+      sleeping -> resume_sleep(data, sleeping)
+      true -> {:next_state, :idle, data}
+    end
+  end
+
+  defp resume_task(%__MODULE__{} = data, parked, pending) do
     with %{id: _} = task <- parked || pending,
          {:ok, task} <-
            if(parked, do: {:ok, task}, else: TaskEngine.start_task(task.id, hold: true)) do
@@ -264,19 +288,8 @@ defmodule SuperPi.Conversation.Machine do
       )
 
       Logger.metadata(task_id: task.id)
-      turn_span = SuperPi.Telemetry.turn_start(data.conversation_id, task.id)
+      next_data = begin_resumed_turn(data, task)
 
-      next_data = %__MODULE__{
-        data
-        | active_task_id: task.id,
-          turn_task_id: task.id,
-          turn_span: turn_span,
-          turn_status: :ok,
-          retry_count: restored_retries(task),
-          stop_when_done: subagent_child?(data.conversation_id)
-      }
-
-      Event.publish(Event.turn_started(data.conversation_id, task.id, Storage.current_seq()))
       if task.status == "waiting", do: revive_subagents(task)
 
       if task.status == "waiting" or task.phase == "awaiting_children" do
@@ -287,6 +300,38 @@ defmodule SuperPi.Conversation.Machine do
     else
       _ -> {:next_state, :idle, data}
     end
+  end
+
+  # The task stays `sleeping` and the machine holds no lease on it, like the machine that put it
+  # to sleep: `wake_from_backoff` starts it with `hold: true`.
+  defp resume_sleep(%__MODULE__{} = data, %TaskSchema{} = task) do
+    remaining_ms = max(DateTime.diff(task.sleep_until, Clock.utc_now(), :millisecond), 0)
+
+    Logger.info(
+      "[Machine] turn of task #{task.id} sleeps in backoff, #{remaining_ms} ms left, " <>
+        "retries #{restored_retries(task)}"
+    )
+
+    Logger.metadata(task_id: task.id)
+
+    {:next_state, :sleeping_backoff, begin_resumed_turn(data, task),
+     [{:state_timeout, remaining_ms, :wake_from_backoff}]}
+  end
+
+  defp begin_resumed_turn(%__MODULE__{} = data, %TaskSchema{} = task) do
+    turn_span = SuperPi.Telemetry.turn_start(data.conversation_id, task.id)
+
+    Event.publish(Event.turn_started(data.conversation_id, task.id, Storage.current_seq()))
+
+    %__MODULE__{
+      data
+      | active_task_id: task.id,
+        turn_task_id: task.id,
+        turn_span: turn_span,
+        turn_status: :ok,
+        retry_count: restored_retries(task),
+        stop_when_done: subagent_child?(data.conversation_id)
+    }
   end
 
   # The retries that the turn used before the machine stopped. A task that stopped inside a model
@@ -465,7 +510,8 @@ defmodule SuperPi.Conversation.Machine do
     end
   end
 
-  def handle_event(:cast, :resume_pending, _busy_state, _data) do
+  def handle_event(:cast, :resume_pending, busy_state, _data)
+      when busy_state != :sleeping_backoff do
     {:keep_state_and_data, [:postpone]}
   end
 
@@ -494,6 +540,7 @@ defmodule SuperPi.Conversation.Machine do
       case data.active_tool do
         %{task: task, call: call} ->
           shutdown_task(task)
+          publish_cancelled_tool(data, call)
           [call]
 
         nil ->
@@ -503,7 +550,7 @@ defmodule SuperPi.Conversation.Machine do
     record_skipped_results(
       data.conversation_id,
       running_call ++ data.pending_tool_calls,
-      "Tool call cancelled by the user."
+      @cancel_tool_text
     )
 
     data = flush_steer_messages(data)
@@ -564,15 +611,23 @@ defmodule SuperPi.Conversation.Machine do
     end
   end
 
-  # Passive `:write` submission in ANY state appends to history without triggering generation
-  def handle_event({:call, from}, {:submit, :write, text, _opts}, _state, %__MODULE__{} = data) do
-    entry =
-      Storage.append_entry!(data.conversation_id, "pi.message", %{
-        "role" => "user",
-        "content" => [%{"type" => "text", "text" => text}]
-      })
-
-    {:keep_state_and_data, [{:reply, from, {:ok, %{mode: :write, entry_id: entry.id}}}]}
+  # Passive `:write` submission in ANY state appends to history without triggering generation.
+  # While a tool call has no result yet, the text waits like a steer text does (but it does not
+  # preempt the batch): a user entry between the call and its result makes a provider refuse the
+  # history, and a compaction can cut there. The caller gets its reply at once, with no entry id.
+  def handle_event(
+        {:call, from},
+        {:submit, :write, text, _opts},
+        state,
+        %__MODULE__{} = data
+      ) do
+    if tool_call_open?(state, data) do
+      {:keep_state, %__MODULE__{data | deferred_writes: [text | data.deferred_writes]},
+       [{:reply, from, {:ok, %{mode: :write, entry_id: nil, deferred: true}}}]}
+    else
+      entry = append_write!(data.conversation_id, text)
+      {:keep_state_and_data, [{:reply, from, {:ok, %{mode: :write, entry_id: entry.id}}}]}
+    end
   end
 
   def handle_event(
@@ -885,18 +940,16 @@ defmodule SuperPi.Conversation.Machine do
     :keep_state_and_data
   end
 
-  def handle_event(:state_timeout, :wake_from_backoff, :sleeping_backoff, %__MODULE__{} = data) do
-    resumed =
-      if data.active_task_id,
-        do:
-          data.active_task_id
-          |> TaskEngine.start_task(hold: true)
-          |> check_task(data.active_task_id, "wake"),
-        else: :ok
+  def handle_event(:state_timeout, :wake_from_backoff, :sleeping_backoff, %__MODULE__{} = data),
+    do: wake_from_backoff(data)
 
-    case resumed do
-      :ok -> {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
-      {:error, reason} -> finish_run_with_error(data, {:task_transition_failed, reason})
+  # The wake job woke the task (`pending`) before this machine's own timer fired, for example
+  # because the job runs on database time and the timer on `SuperPi.Clock`. Go on at once. A task
+  # that still sleeps was not woken: the cast came for another task, so it waits like any other.
+  def handle_event(:cast, :resume_pending, :sleeping_backoff, %__MODULE__{} = data) do
+    case data.active_task_id && TaskEngine.get_task(data.active_task_id) do
+      %TaskSchema{status: "pending"} -> wake_from_backoff(data)
+      _ -> {:keep_state_and_data, [:postpone]}
     end
   end
 
@@ -947,6 +1000,8 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{pending_tool_calls: []} = data
       )
       when event_type in [:internal, :info] do
+    # Every call has its result now, so the writes that waited can go in.
+    data = flush_deferred_writes(data)
     ctx = hook_ctx(data)
     results = Enum.reverse(data.completed_tool_results)
 
@@ -1115,6 +1170,21 @@ defmodule SuperPi.Conversation.Machine do
          pending_tool_calls: [],
          completed_tool_results: []
      }, actions}
+  end
+
+  defp wake_from_backoff(%__MODULE__{} = data) do
+    resumed =
+      if data.active_task_id,
+        do:
+          data.active_task_id
+          |> TaskEngine.start_task(hold: true)
+          |> check_task(data.active_task_id, "wake"),
+        else: :ok
+
+    case resumed do
+      :ok -> {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
+      {:error, reason} -> finish_run_with_error(data, {:task_transition_failed, reason})
+    end
   end
 
   # Compacts and announces it. Runs in `:compacting`, and in `:awaiting_children`, where the history
@@ -1681,6 +1751,17 @@ defmodule SuperPi.Conversation.Machine do
     end
   end
 
+  # A started call needs a `tool_completed` event, or a client that follows the events sees an open
+  # call. Calls that never started (pending, or in `before_tool`) have no start event to close.
+  defp publish_cancelled_tool(%__MODULE__{} = data, call) do
+    publish_tool_completed(data, %{
+      "tool_call_id" => Map.get(call, "id", "call_0"),
+      "name" => Map.get(call, "name", "unknown"),
+      "is_error" => true,
+      "output" => @cancel_tool_text
+    })
+  end
+
   defp publish_tool_completed(%__MODULE__{} = data, tool_result) do
     Event.publish(
       Event.tool_completed(
@@ -1908,10 +1989,41 @@ defmodule SuperPi.Conversation.Machine do
     end)
   end
 
-  defp flush_steer_messages(%__MODULE__{steer_messages: []} = data),
-    do: %__MODULE__{data | steer_preempted: false}
+  # The assistant entry is stored and not every call has its result: a tool runs, waits for its
+  # `before_tool` hook, or waits in the batch.
+  defp tool_call_open?(:executing_tools, %__MODULE__{} = data) do
+    data.active_tool != nil or data.pending_tool_calls != [] or
+      match?(%{next: {:before_tool, _tc, _ctx}}, data.active_hook)
+  end
+
+  defp tool_call_open?(_state, _data), do: false
+
+  defp append_write!(conv_id, text) do
+    Storage.append_entry!(conv_id, "pi.message", %{
+      "role" => "user",
+      "content" => [%{"type" => "text", "text" => text}]
+    })
+  end
+
+  defp flush_deferred_writes(%__MODULE__{deferred_writes: []} = data), do: data
+
+  defp flush_deferred_writes(%__MODULE__{} = data) do
+    data.deferred_writes
+    |> Enum.reverse()
+    |> Enum.each(&append_write!(data.conversation_id, &1))
+
+    %__MODULE__{data | deferred_writes: []}
+  end
 
   defp flush_steer_messages(%__MODULE__{} = data) do
+    data = flush_deferred_writes(data)
+    store_steer_messages(data)
+  end
+
+  defp store_steer_messages(%__MODULE__{steer_messages: []} = data),
+    do: %__MODULE__{data | steer_preempted: false}
+
+  defp store_steer_messages(%__MODULE__{} = data) do
     data.steer_messages
     |> Enum.reverse()
     |> Enum.each(fn text ->

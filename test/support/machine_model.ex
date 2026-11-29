@@ -170,7 +170,11 @@ defmodule SuperPi.TestSupport.MachineModel do
         :children ->
           %{turn | caller: nil, steered: false, retries: retries}
 
-        # Only a restart after the due time resumes a sleeping turn (see `sleeping_stuck?/1`).
+        # A restart before the due time re-arms the wake time and the turn keeps sleeping. After
+        # the due time the new machine resumes the turn at once.
+        {:sleeping, due} when m.clock < due ->
+          %{turn | caller: nil}
+
         {:sleeping, _due} ->
           %{turn | caller: nil, phase: :llm, steered: false, waited: 0}
 
@@ -218,15 +222,6 @@ defmodule SuperPi.TestSupport.MachineModel do
   def expectation(%Model{turn: %{phase: :children}}), do: :children
   def expectation(%Model{turn: %{phase: {:sleeping, _}}}), do: :sleeping
   def expectation(%Model{turn: %{phase: {:tools, [{:ledger, key} | _]}}}), do: {:tool, key}
-
-  @doc """
-  Whether a restart now would leave the turn stuck: the turn sleeps in a long backoff whose due
-  time has not come. The new machine does not re-arm the timer and waits for the Oban wake job
-  (known defect `:sleeping_turn_not_resumed_after_kill`).
-  """
-  @spec sleeping_stuck?(Model.t()) :: boolean()
-  def sleeping_stuck?(%Model{turn: %{phase: {:sleeping, due}}, clock: clock}), do: clock < due
-  def sleeping_stuck?(%Model{}), do: false
 
   @doc "The expected state class."
   @spec state_class(Model.t()) :: :idle | :busy
@@ -618,6 +613,7 @@ defmodule SuperPi.TestSupport.MachineModel do
         }
   def run(commands, opts \\ []) do
     previous = Process.get({__MODULE__, :trace})
+    trapping = Process.flag(:trap_exit, true)
 
     world =
       try do
@@ -637,27 +633,18 @@ defmodule SuperPi.TestSupport.MachineModel do
       finish(world)
     after
       stop_world(world)
+      flush_exits()
+      Process.flag(:trap_exit, trapping)
     end
   end
 
   @doc """
-  The defects that the model test found and does not fix. The property tolerates them, each one
-  has a `:known_bug` test.
-
-    * `:cancel_leaves_tool_open` - a `cancel` while a tool runs ends the turn without a
-      `tool_completed` event for that tool, so the event grammar sees an unfinished tool.
-    * `:write_splits_tool_pair` - a `:write` submit while a tool runs stores a user entry between
-      the assistant tool call and its result. A later manual compaction can then cut at that
-      entry and leave a tool result without its call. The driver does not send a `:write` while
-      a tool call is open.
-    * `:sleeping_turn_not_resumed_after_kill` - a machine that restarts while its turn sleeps in a
-      backoff that is not due goes idle and leaves the turn to its Oban wake job (7.11 of the
-      plan). The driver does not kill a machine in that state.
+  The defects that the model test found and the property tolerates. None is left: the three that
+  T21 found (R24, R25, R26) are fixed. A new finding goes here by name until its fix lands, with a
+  `:known_bug` test that passes the list without that name.
   """
   @spec known_defects() :: [atom()]
-  def known_defects do
-    [:cancel_leaves_tool_open, :write_splits_tool_pair, :sleeping_turn_not_resumed_after_kill]
-  end
+  def known_defects, do: []
 
   defp start_world do
     conv = SuperPi.Durable.Storage.create_conversation!(agent: %{"model" => "m"})
@@ -685,10 +672,10 @@ defmodule SuperPi.TestSupport.MachineModel do
       llm_responder: fn _payload, _ctx -> Controller.request(ctrl) end
     ]
 
-    {:ok, pid} =
-      Locator.ensure_started(w.conversation_id, opts, restart: :temporary, supervision: :local)
-
-    Clock.allow(pid)
+    # Started from the test process (linked, which `run/2` traps), so that the machine reads the
+    # virtual clock from its first event. A machine under a supervisor would read the real clock
+    # during recovery, which decides whether a sleeping turn is due.
+    {:ok, pid} = Machine.start_link([{:conversation_id, w.conversation_id} | opts])
     # The machine starts in `:recovering`, and resumes a turn that a kill interrupted.
     expectation = expectation(w.model)
     w = %World{w | pid: pid}
@@ -711,20 +698,15 @@ defmodule SuperPi.TestSupport.MachineModel do
     :exit, _ -> :ok
   end
 
-  # The driver leaves out two commands while their known defects are tolerated (see
-  # `known_defects/0`): a passive write while a tool call has no result yet, and a kill while a turn
-  # sleeps in a backoff that is not due.
-  defp execute(command, %World{} = w) do
-    if skipped?(command, w), do: w, else: do_execute(command, w)
+  defp flush_exits do
+    receive do
+      {:EXIT, _pid, _reason} -> flush_exits()
+    after
+      0 -> :ok
+    end
   end
 
-  defp skipped?({:submit, :write}, %World{model: %Model{turn: %{phase: {:tools, _}}}} = w),
-    do: :write_splits_tool_pair in w.known_defects
-
-  defp skipped?(:kill_machine, %World{model: model} = w),
-    do: :sleeping_turn_not_resumed_after_kill in w.known_defects and sleeping_stuck?(model)
-
-  defp skipped?(_command, _world), do: false
+  defp execute(command, %World{} = w), do: do_execute(command, w)
 
   defp do_execute(command, %World{} = w) do
     {model, concrete} = concretize(w.model, command)
@@ -984,7 +966,7 @@ defmodule SuperPi.TestSupport.MachineModel do
 
     log = Events.log(w.events)
 
-    grammar_violations(log, w.kills, w.known_defects)
+    grammar_violations(log, w.kills)
     |> case do
       [] ->
         :ok
@@ -1002,22 +984,14 @@ defmodule SuperPi.TestSupport.MachineModel do
 
   # A resumed turn starts again with the same turn id, which the grammar reads as a second start.
   # So the log is checked in pieces that end at each kill; only the last piece must be complete.
-  defp grammar_violations(log, kills, known_defects) do
+  defp grammar_violations(log, kills) do
     bounds = Enum.zip([0 | kills], kills ++ [length(log)])
-    cancelled = for %{"type" => "turn_cancelled", "turn_id" => id} <- log, do: id
 
     bounds
     |> Enum.with_index()
     |> Enum.flat_map(fn {{from, to}, i} ->
       complete? = i == length(bounds) - 1
       log |> Enum.slice(from, to - from) |> Events.check_grammar(complete: complete?)
-    end)
-    |> Enum.reject(fn
-      {:tool_unfinished, turn, _call} ->
-        :cancel_leaves_tool_open in known_defects and turn in cancelled
-
-      _other ->
-        false
     end)
   end
 end

@@ -93,6 +93,55 @@ defmodule SuperPi.CompactionTest do
       end
     end
 
+    # R24: a history from before the machine deferred `:write` can hold a user entry between a tool
+    # call and its result. A cut at that entry, or just after it, must not keep the result alone.
+    test "the cut never keeps a tool result whose call a user entry separates from it" do
+      conv = Storage.create_conversation!()
+
+      msg = fn role, extra ->
+        Storage.append_entry!(conv.id, "pi.message", Map.merge(%{"role" => role}, extra))
+      end
+
+      text = fn t -> %{"content" => [%{"type" => "text", "text" => t}]} end
+
+      msg.("user", text.("q"))
+      msg.("assistant", text.("a"))
+      msg.("user", text.("go"))
+
+      msg.("assistant", %{
+        "content" => [%{"type" => "tool_call", "id" => "c1", "name" => "t", "arguments" => %{}}]
+      })
+
+      msg.("user", text.("written while the tool ran"))
+
+      msg.("tool", %{
+        "tool_call_id" => "c1",
+        "name" => "t",
+        "content" => "done"
+      })
+
+      msg.("assistant", text.("end"))
+
+      {visible, _} = Context.visible_entries_with_graph(conv.id)
+
+      call_entry =
+        Enum.find(visible, &match?(%{data: %{"content" => [%{"type" => "tool_call"}]}}, &1))
+
+      # Every budget: from "keep one entry" to "keep everything".
+      for keep <- [1, 5, 20, 40, 80, 10_000] do
+        {prefix, tail, head_id} = Compaction.find_safe_cut_point(visible, keep)
+        assert hd(tail).id == head_id
+        assert prefix ++ tail == visible
+
+        kept_results = Enum.filter(tail, &(&1.data["role"] == "tool"))
+
+        if kept_results != [] do
+          assert call_entry.id in Enum.map(tail, & &1.id),
+                 "keep #{keep}: the tail keeps the result of c1 without its call"
+        end
+      end
+    end
+
     test "supports manual, threshold, background (Oban), and overflow compaction modes and updates Context.derive" do
       conv = Storage.create_conversation!()
 

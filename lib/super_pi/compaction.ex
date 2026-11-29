@@ -80,7 +80,10 @@ defmodule SuperPi.Compaction do
 
       # Adjust `initial_idx` backwards if it lands on a `role == "tool"` message so we never orphan
       # a tool result from its preceding assistant `tool_call` message (`REQ-PBT-06`).
-      safe_idx = rewind_before_tool_sequence(visible_entries, initial_idx)
+      safe_idx =
+        visible_entries
+        |> rewind_before_tool_sequence(initial_idx)
+        |> rewind_before_split_pairs(visible_entries)
 
       {prefix, tail} = Enum.split(visible_entries, safe_idx)
 
@@ -215,6 +218,43 @@ defmodule SuperPi.Compaction do
       _ ->
         idx
     end
+  end
+
+  # A tool result can sit further from its call than the entry before it (a history that holds a
+  # user entry between the two). Move the cut back until no kept result has its call in the prefix.
+  defp rewind_before_split_pairs(0, _entries), do: 0
+
+  defp rewind_before_split_pairs(idx, entries) do
+    call_index =
+      entries
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%Entry{kind: "pi.message", data: %{"role" => "assistant", "content" => content}}, i}
+        when is_list(content) ->
+          for %{"type" => "tool_call", "id" => id} <- content, do: {id, i}
+
+        _ ->
+          []
+      end)
+      |> Map.new()
+
+    rewind_to_fixpoint(entries, call_index, idx)
+  end
+
+  defp rewind_to_fixpoint(entries, call_index, idx) do
+    earliest =
+      entries
+      |> Enum.drop(idx)
+      |> Enum.flat_map(fn
+        %Entry{kind: "pi.message", data: %{"role" => "tool", "tool_call_id" => id}} ->
+          List.wrap(Map.get(call_index, id))
+
+        _ ->
+          []
+      end)
+      |> Enum.min(fn -> idx end)
+
+    if earliest < idx, do: rewind_to_fixpoint(entries, call_index, earliest), else: idx
   end
 
   defp default_summarizer(prefix, mode) do

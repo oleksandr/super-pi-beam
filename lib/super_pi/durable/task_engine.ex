@@ -202,6 +202,24 @@ defmodule SuperPi.Durable.TaskEngine do
     |> Enum.find(&(DateTime.compare(&1.sleep_until, now) != :gt))
   end
 
+  @doc """
+  The oldest `pi.generation` task of the conversation that sleeps (`sleeping`, a provider backoff)
+  with a wake time `sleep_until`, or `nil`. A machine that starts finds here the sleep that
+  `next_due_sleeping_generation/2` leaves out (the wake time is ahead) and re-arms its wake timer.
+  """
+  @spec next_sleeping_generation(integer()) :: TaskSchema.t() | nil
+  def next_sleeping_generation(conversation_id) do
+    Repo.one(
+      from(t in TaskSchema,
+        where:
+          t.conversation_id == ^conversation_id and t.kind == "pi.generation" and
+            t.status == "sleeping" and is_nil(t.owner_task_id) and not is_nil(t.sleep_until),
+        order_by: [asc: t.id],
+        limit: 1
+      )
+    )
+  end
+
   @doc "The task as stored, or `nil`."
   def get_task(task_id), do: Repo.get(TaskSchema, task_id)
 

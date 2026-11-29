@@ -803,8 +803,9 @@ defmodule SuperPi.Conversation.MachineTest do
           supervision: :local
         )
 
-      # Recovery ran before the machine answered, and it left the sleeping task alone.
-      await_state(pid, :idle)
+      # Recovery ran before the machine answered. It leaves the sleeping task asleep (R26: the
+      # machine now waits for the wake time in :sleeping_backoff instead of going idle).
+      await_state(pid, :sleeping_backoff)
 
       assert :ok =
                SuperPi.Workers.GenerationWakeWorker.perform(%Oban.Job{
@@ -927,9 +928,10 @@ defmodule SuperPi.Conversation.MachineTest do
       assert sleeping.state["llm_retries"] == 1
 
       {:ok, second} = Machine.start_link(s.opts)
-      await_state(second, :idle)
+      await_state(second, :sleeping_backoff)
 
-      # The wake time is ahead on the virtual clock: a new machine leaves the task to its job.
+      # The wake time is ahead on the virtual clock: a new machine leaves the task asleep and
+      # waits for the wake time (R26), the job or its own timer.
       assert Repo.get!(TaskSchema, s.task.id).status == "sleeping"
 
       SuperPi.Testing.Clock.advance(60_000)
@@ -974,6 +976,183 @@ defmodule SuperPi.Conversation.MachineTest do
                })
 
       assert is_pid(Locator.whereis(s.conv.id))
+      assert_turn_completed_once(s)
+    end
+  end
+
+  describe "R24 and R25: a write or a cancel while a tool runs" do
+    setup do
+      Process.flag(:trap_exit, true)
+      :ok
+    end
+
+    # The tool tells the test it runs, then waits for `:release`.
+    defp start_blocking_tool(conv) do
+      test_pid = self()
+
+      executor = fn _name, _args, _ctx ->
+        send(test_pid, {:tool_running, self()})
+
+        receive do
+          :release -> %{"output" => "ok"}
+        after
+          15_000 -> %{"output" => "not released", "is_error" => true}
+        end
+      end
+
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          llm_responder: Faults.tool_then_text_responder("noop", %{}, "done"),
+          tool_executor: executor
+        )
+
+      pid
+    end
+
+    defp stored_roles(conv_id) do
+      Repo.all(
+        from(e in Entry,
+          where: e.conversation_id == ^conv_id and e.kind == "pi.message",
+          order_by: [asc: e.seq]
+        )
+      )
+      |> Enum.map(fn e ->
+        case e.data do
+          %{"role" => "user", "content" => [%{"text" => text}]} -> {"user", text}
+          %{"role" => role} -> {role, nil}
+        end
+      end)
+    end
+
+    test "R24: a write during a tool call is stored after the result of the call" do
+      conv = Storage.create_conversation!()
+      pid = start_blocking_tool(conv)
+
+      turn = Elixir.Task.async(fn -> Machine.submit(pid, "go", timeout: 10_000) end)
+      assert_receive {:tool_running, tool_pid}, 5_000
+
+      assert {:ok, %{mode: :write, entry_id: nil, deferred: true}} =
+               Machine.submit(pid, "a note", mode: :write)
+
+      # The text waits: the call has no result yet.
+      assert stored_roles(conv.id) == [{"user", "go"}, {"assistant", nil}]
+
+      send(tool_pid, :release)
+      assert {:ok, _} = Elixir.Task.await(turn, 10_000)
+
+      assert stored_roles(conv.id) == [
+               {"user", "go"},
+               {"assistant", nil},
+               {"tool", nil},
+               {"user", "a note"},
+               {"assistant", nil}
+             ]
+    end
+
+    test "R24: a write while no tool call is open is stored at once" do
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(conversation_id: conv.id, llm_responder: text_responder("x"))
+
+      assert {:ok, %{mode: :write, entry_id: id}} = Machine.submit(pid, "a note", mode: :write)
+      assert is_integer(id)
+      assert stored_roles(conv.id) == [{"user", "a note"}]
+    end
+
+    test "R24: a write that waited is stored when a cancel ends the tool call" do
+      conv = Storage.create_conversation!()
+      pid = start_blocking_tool(conv)
+
+      turn = Elixir.Task.async(fn -> Machine.submit(pid, "go", timeout: 10_000) end)
+      assert_receive {:tool_running, _tool_pid}, 5_000
+      assert {:ok, %{deferred: true}} = Machine.submit(pid, "a note", mode: :write)
+
+      Machine.cancel(pid)
+      assert {:error, :cancelled} = Elixir.Task.await(turn, 10_000)
+      await_state(pid, :idle)
+
+      assert stored_roles(conv.id) == [
+               {"user", "go"},
+               {"assistant", nil},
+               {"tool", nil},
+               {"user", "a note"}
+             ]
+    end
+
+    test "R25: a cancel ends the running tool call in the event stream before the turn ends" do
+      conv = Storage.create_conversation!()
+      events = SuperPi.Testing.Events.capture(conv.id)
+      pid = start_blocking_tool(conv)
+
+      turn = Elixir.Task.async(fn -> Machine.submit(pid, "go", timeout: 10_000) end)
+      assert_receive {:tool_running, _tool_pid}, 5_000
+
+      Machine.cancel(pid)
+      assert {:error, :cancelled} = Elixir.Task.await(turn, 10_000)
+
+      SuperPi.Testing.Events.await_sequence(events, [
+        "tool_started",
+        :...,
+        %{"type" => "tool_completed", "tool_call_id" => "call_1", "is_error" => true},
+        :...,
+        "turn_cancelled"
+      ])
+
+      SuperPi.Testing.Events.assert_grammar(events)
+    end
+  end
+
+  describe "R26: a machine that starts while a turn sleeps with its wake time ahead" do
+    setup do
+      Process.flag(:trap_exit, true)
+      :ok
+    end
+
+    test "R26: the machine sleeps on the task and wakes it with its own timer" do
+      conv = Storage.create_conversation!(agent: %{"model" => "m"})
+
+      Storage.append_entry!(conv.id, "pi.message", %{
+        "role" => "user",
+        "content" => [%{"type" => "text", "text" => "q"}]
+      })
+
+      {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation", %{"prompt" => "q"})
+      {:ok, _} = TaskEngine.start_task(task.id)
+      wake_at = DateTime.add(SuperPi.Clock.utc_now(), 300, :millisecond)
+      {:ok, _} = TaskEngine.sleep_until(task.id, wake_at, %{"phase" => "backoff"})
+
+      {:ok, pid} =
+        Machine.start_link(conversation_id: conv.id, llm_responder: text_responder("woken"))
+
+      # No wake job runs here: only the timer of the machine can resume the turn.
+      eventually(fn -> Repo.get!(TaskSchema, task.id).status == "completed" end,
+        message: "the turn to resume by the timer of the new machine"
+      )
+
+      await_state(pid, :idle)
+    end
+
+    test "R26: the wake job and the timer of the new machine run the turn once" do
+      s = backoff_scenario()
+      sleeping = Repo.get!(TaskSchema, s.task.id)
+
+      {:ok, second} = Machine.start_link(s.opts)
+      await_state(second, :sleeping_backoff)
+      assert Repo.get!(TaskSchema, s.task.id).status == "sleeping"
+
+      SuperPi.Testing.Clock.advance(60_000)
+
+      args = %{
+        "task_id" => s.task.id,
+        "wake_at" => DateTime.to_iso8601(sleeping.sleep_until)
+      }
+
+      assert :ok = SuperPi.Workers.GenerationWakeWorker.perform(%Oban.Job{args: args})
+      # A second delivery of the job finds the task started or done.
+      assert :ok = SuperPi.Workers.GenerationWakeWorker.perform(%Oban.Job{args: args})
+
       assert_turn_completed_once(s)
     end
   end

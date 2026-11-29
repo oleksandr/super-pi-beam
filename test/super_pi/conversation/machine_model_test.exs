@@ -213,43 +213,46 @@ defmodule SuperPi.Conversation.MachineModelTest do
 
   # --- Defects that the model found ---
   #
-  # The property tolerates these (`MM.known_defects/0`). Each test runs the shrunk command list
-  # without the tolerance and fails until the defect is fixed.
+  # The shrunk command lists of R24, R25 and R26 (T21). The property would find each one again, but
+  # rarely, so each one has a directed test.
 
-  describe "known defects" do
-    @describetag :known_bug
-
-    # `Machine.cancel/1` records a "Tool call cancelled" result in the history but publishes no
-    # `tool_completed` event, so a client that follows the events sees an open tool call.
+  describe "defects that the model found" do
+    # `Machine.cancel/1` recorded a "Tool call cancelled" result in the history but published no
+    # `tool_completed` event, so a client that follows the events saw an open tool call.
     test "a cancel while a tool runs still ends the tool call in the event stream" do
-      MM.run([{:submit, :queue}, {:llm_step, {:tools, [:ledger]}}, :cancel],
-        known_defects: MM.known_defects() -- [:cancel_leaves_tool_open]
-      )
+      MM.run([{:submit, :queue}, {:llm_step, {:tools, [:ledger]}}, :cancel])
     end
 
-    # The `:write` clause of the machine appends in every state. During a tool run the user entry
-    # lands between the assistant tool call and its result. Each manual compaction then moves its
-    # cut one entry on, the third one cuts at the write and keeps the result without its call.
+    # The `:write` clause of the machine appended in every state. During a tool run the user entry
+    # landed between the assistant tool call and its result. Each manual compaction then moved its
+    # cut one entry on, the third one cut at the write and kept the result without its call.
     test "a write while a tool runs does not split the call from its result" do
-      MM.run(
-        [
-          {:submit, :queue},
-          {:llm_step, {:tools, [:ledger]}},
-          :compact,
-          :compact,
-          {:submit, :write},
-          :compact
-        ],
-        known_defects: MM.known_defects() -- [:write_splits_tool_pair]
-      )
+      MM.run([
+        {:submit, :queue},
+        {:llm_step, {:tools, [:ledger]}},
+        :compact,
+        :compact,
+        {:submit, :write},
+        :compact
+      ])
     end
 
-    # `resume_or_idle/1` leaves a sleeping turn whose wake time is ahead to its Oban job, and the
-    # new machine arms no timer (7.11 of the plan). In tests the job never runs, so the turn waits.
+    # `resume_or_idle/1` left a sleeping turn whose wake time is ahead to its Oban job, and the
+    # new machine armed no timer (7.11 of the plan). In tests the job never runs, so the turn waited.
     test "a machine that restarts while its turn sleeps in a backoff resumes the turn" do
-      MM.run([{:submit, :queue}, {:llm_step, {:retry, :long}}, :kill_machine],
-        known_defects: MM.known_defects() -- [:sleeping_turn_not_resumed_after_kill]
-      )
+      MM.run([{:submit, :queue}, {:llm_step, {:retry, :long}}, :kill_machine])
+    end
+
+    test "a machine that restarts while its turn sleeps keeps the turn asleep until its wake time" do
+      MM.run([
+        {:submit, :queue},
+        {:llm_step, {:retry, :long}},
+        {:advance_clock, 30_000},
+        :kill_machine,
+        {:advance_clock, 30_000},
+        :kill_machine,
+        {:llm_step, :text}
+      ])
     end
   end
 
