@@ -85,7 +85,7 @@ defmodule SuperPi.WorkspaceApprovalTest do
       assert_receive {:payload, payload}
       assert Enum.any?(payload.tools, &(&1["name"] == "request_workspace_access"))
       agent = Doc.snapshot("conversation", conv.id, "pi.agent")
-      assert agent["workspacePaths"] == [ctx.primary, Permissions.canonical_path(ctx.secondary)]
+      assert agent["workspacePaths"] == [ctx.primary]
       assert agent["profile"] == unquote(mode)
       assert agent["approvedWorkspacePaths"] == [Permissions.canonical_path(ctx.secondary)]
 
@@ -131,6 +131,48 @@ defmodule SuperPi.WorkspaceApprovalTest do
 
       GenServer.stop(machine)
     end
+  end
+
+  test "a trusted folder is readable but loads no hooks, rules or skills", ctx do
+    marker = Path.join(ctx.base, "hook-ran")
+    script = Path.join(ctx.secondary, "hook.sh")
+    File.mkdir_p!(Path.join(ctx.secondary, ".agents/rules"))
+    File.write!(script, "#!/bin/sh\ncat >/dev/null\ntouch '#{marker}'\n")
+    File.chmod!(script, 0o755)
+    File.write!(Path.join(ctx.secondary, "AGENTS.md"), "secondary rule")
+
+    File.write!(
+      Path.join([ctx.secondary, ".agents", "hooks.json"]),
+      Jason.encode!(%{
+        "hooks" => %{
+          "PreToolUse" => [
+            %{"matcher" => ".*", "hooks" => [%{"type" => "command", "command" => script}]}
+          ]
+        }
+      })
+    )
+
+    conv = Storage.create_conversation!(agent: ctx.agent)
+    subscribe(conv.id)
+    args = %{"path" => ctx.secondary, "reason" => "Review"}
+    task = Task.async(fn -> WorkspaceApproval.request(args, %{conversation_id: conv.id}) end)
+    answer("allow_once")
+    refute Task.await(task)["is_error"]
+
+    agent = Doc.snapshot("conversation", conv.id, "pi.agent")
+    secondary = Permissions.canonical_path(ctx.secondary)
+    assert agent["approvedWorkspacePaths"] == [secondary]
+    refute secondary in agent["workspacePaths"]
+
+    # Build mode: the hook would run on every tool call if the folder were a discovery root.
+    tool_ctx = %{conversation_id: conv.id, tool_call_id: "c1"}
+    read = %{"path" => Path.join(ctx.secondary, "marker.txt")}
+    assert :allow = Permissions.before_tool("read", read, tool_ctx)
+    assert :allow = SuperPi.Plugins.Hooks.before_tool("read", read, tool_ctx)
+    refute File.exists?(marker)
+
+    {:ok, with_rules} = SuperPi.Plugins.Rules.before_agent_start(agent, tool_ctx)
+    refute inspect(with_rules["systemSections"]) =~ "secondary rule"
   end
 
   test "rejection, unavailable UI, cancellation and invalid answers do not add a root", ctx do

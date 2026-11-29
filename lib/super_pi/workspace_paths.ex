@@ -3,6 +3,18 @@ defmodule SuperPi.WorkspacePaths do
 
   def primary(agent), do: List.first(agent["workspacePaths"] || []) || File.cwd!()
 
+  @doc """
+  Roots that file tools may touch: `workspacePaths` plus the folders the user trusted through
+  `request_workspace_access` (`approvedWorkspacePaths`).
+
+  Discovery of hooks, rules, skills and profiles must read `workspacePaths` only. A trusted
+  folder grants file access, not the right to run its project code.
+  """
+  @spec access_roots(map()) :: [String.t()]
+  def access_roots(agent) do
+    Enum.uniq((agent["workspacePaths"] || []) ++ (agent["approvedWorkspacePaths"] || []))
+  end
+
   # Keep .. components intact: the filesystem and permission checks must both follow symlinks
   # before interpreting a later parent component.
   def absolute(path, base) when is_binary(path) do

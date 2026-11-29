@@ -65,7 +65,7 @@ defmodule SuperPi.Env.ClientFS do
 
   defp inside_workspace?(conv_id, path) do
     agent = Doc.snapshot("conversation", conv_id, "pi.agent") || %{}
-    roots = Map.get(agent, "workspacePaths") || []
+    roots = SuperPi.WorkspacePaths.access_roots(agent)
     Path.type(path) == :absolute and Enum.any?(roots, &Permissions.within?(path, &1))
   end
 end

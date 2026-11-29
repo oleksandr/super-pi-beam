@@ -380,11 +380,10 @@ defmodule SuperPi.CLI do
       if resume, do: Doc.snapshot("conversation", resume.id, "pi.agent") || %{}, else: %{}
 
     agent =
-      Map.put(
-        agent,
-        "workspacePaths",
-        Enum.uniq((agent["workspacePaths"] || []) ++ (previous["approvedWorkspacePaths"] || []))
-      )
+      case previous["approvedWorkspacePaths"] do
+        [_ | _] = approved -> Map.put(agent, "approvedWorkspacePaths", approved)
+        _ -> agent
+      end
 
     agent =
       if resume && is_nil(flags.settings),

@@ -317,16 +317,17 @@ defmodule SuperPi.ACPTest do
 
       assert {%{"result" => _}, _} = await_response(3)
       agent = SuperPi.Durable.Doc.snapshot("conversation", id, "pi.agent")
-      assert agent["workspacePaths"] == [secondary, primary, approved]
+      assert agent["workspacePaths"] == [secondary, primary]
+      assert agent["approvedWorkspacePaths"] == [approved]
+      assert approved in SuperPi.WorkspacePaths.access_roots(agent)
       assert {:ok, %{root: ^secondary}} = SuperPi.Env.Workspace.resolve(%{conversation_id: id})
 
       rpc(server, 4, "session/load", %{"sessionId" => sid, "cwd" => primary})
       assert {%{"result" => _}, _} = await_response(4)
 
-      assert SuperPi.Durable.Doc.snapshot("conversation", id, "pi.agent")["workspacePaths"] == [
-               primary,
-               approved
-             ]
+      reloaded = SuperPi.Durable.Doc.snapshot("conversation", id, "pi.agent")
+      assert reloaded["workspacePaths"] == [primary]
+      assert reloaded["approvedWorkspacePaths"] == [approved]
 
       Storage.append_entry!(id, "pi.message", %{
         "role" => "user",
@@ -336,7 +337,7 @@ defmodule SuperPi.ACPTest do
       rpc(server, 5, "_superpi/session/fork", %{"sessionId" => sid})
       assert {%{"result" => %{"sessionId" => fork}}, _} = await_response(5)
       forked = SuperPi.Durable.Doc.snapshot("conversation", conv_of(fork), "pi.agent")
-      assert forked["workspacePaths"] == [primary, approved]
+      assert forked["workspacePaths"] == [primary]
       assert forked["approvedWorkspacePaths"] == [approved]
     end
 

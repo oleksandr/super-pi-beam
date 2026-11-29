@@ -115,6 +115,7 @@ defmodule SuperPi.Plugins.Handoff do
       |> Map.merge(
         Map.take(parent_agent, [
           "workspacePaths",
+          "approvedWorkspacePaths",
           "globalConfigDir",
           "appDataDir",
           "settingsOverride",

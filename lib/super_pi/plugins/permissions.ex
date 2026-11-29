@@ -690,7 +690,11 @@ defmodule SuperPi.Plugins.Permissions do
   end
 
   defp path_in_workspace?(path, agent_cfg, settings) do
-    ws_paths = Map.get(agent_cfg, "workspacePaths", [File.cwd!()])
+    ws_paths =
+      if Map.has_key?(agent_cfg, "workspacePaths"),
+        do: SuperPi.WorkspacePaths.access_roots(agent_cfg),
+        else: [File.cwd!() | agent_cfg["approvedWorkspacePaths"] || []]
+
     trusted = Map.get(settings, "trustedWorkspaces", [])
 
     real_target =

@@ -60,10 +60,7 @@ defmodule SuperPi.ACP.Session do
           |> Map.put("workspaceApprovalScope", "conversation")
           |> Map.put(
             "workspacePaths",
-            Enum.uniq(
-              [cwd | Keyword.get(opts, :additional_directories, [])] ++
-                (agent["approvedWorkspacePaths"] || [])
-            )
+            Enum.uniq([cwd | Keyword.get(opts, :additional_directories, [])])
           )
           |> configure_extensions()
           |> SessionModes.with_ceiling(Permissions.remote_mode("auto"))

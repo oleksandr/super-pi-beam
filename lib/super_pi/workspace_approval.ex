@@ -9,7 +9,7 @@ defmodule SuperPi.WorkspaceApproval do
     %{
       "name" => "request_workspace_access",
       "description" =>
-        "Ask the user to add a folder to this conversation's trusted workspace roots. Use when the user asks to trust/add a folder or needs access outside the current workspace. Available in Ask, Plan and Build in local CLI/ACP sessions. Only the permission-dialog response grants access. Does not change Zed's own trust settings, run commands, or override workflow restrictions.",
+        "Ask the user to add a folder to this conversation's trusted folders for file access (its hooks, rules and skills stay unloaded). Use when the user asks to trust/add a folder or needs access outside the current workspace. Available in Ask, Plan and Build in local CLI/ACP sessions. Only the permission-dialog response grants access. Does not change Zed's own trust settings, run commands, or override workflow restrictions.",
       "effects" => ["state_write"],
       "parameters" => %{
         "type" => "object",
@@ -42,7 +42,7 @@ defmodule SuperPi.WorkspaceApproval do
         "tool_name" => "request_workspace_access",
         "arguments" => %{"path" => path},
         "reason" =>
-          "Add trusted folder: #{path}\n#{args["reason"]}\nApplies to this conversation, its reloads and forks. Plan may read it; Build may also edit it. Ask still cannot inspect files. The primary working directory stays the same. Command approvals and protected-path rules still apply. This does not change Zed's project trust settings.",
+          "Add trusted folder: #{path}\n#{args["reason"]}\nApplies to this conversation, its reloads and forks. Ask and Plan may read it; Build may also edit it. Its hooks, rules, skills and profiles are not loaded. The primary working directory stays the same. Command approvals and protected-path rules still apply. This does not change Zed's project trust settings.",
         "risk" => "high",
         "options" => [
           %{
@@ -72,8 +72,7 @@ defmodule SuperPi.WorkspaceApproval do
     with :ok <- enabled(agent, Permissions.load_effective_settings(agent)),
          {:ok, ^path} <- directory(path) do
       Storage.configure_agent!(id, %{
-        "approvedWorkspacePaths" => Enum.uniq((agent["approvedWorkspacePaths"] || []) ++ [path]),
-        "workspacePaths" => Enum.uniq((agent["workspacePaths"] || []) ++ [path])
+        "approvedWorkspacePaths" => Enum.uniq((agent["approvedWorkspacePaths"] || []) ++ [path])
       })
 
       %{

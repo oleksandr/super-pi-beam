@@ -72,7 +72,7 @@ defmodule SuperPi.Plugins.Approvals do
   @impl true
   def prepare_request(agent, _ctx) do
     text =
-      "Workspace roots (JSON): #{Jason.encode!(agent["workspacePaths"] || [])}. Relative paths use the first root. " <>
+      "Workspace roots (JSON): #{Jason.encode!(SuperPi.WorkspacePaths.access_roots(agent))}. Relative paths use the first root. " <>
         "Use git_inspect for read-only Git queries. Use request_command_approval or request_workspace_access for user requests to approve commands or trust folders when available. Chat text alone does not change approvals."
 
     sections = Enum.reject(agent["systemSections"] || [], &(&1["id"] == "approvals"))

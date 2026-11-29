@@ -383,6 +383,7 @@ defmodule SuperPi.Plugins.Subagent do
     |> Map.merge(
       Map.take(parent_agent, [
         "workspacePaths",
+        "approvedWorkspacePaths",
         "workspace",
         "globalConfigDir",
         "appDataDir",

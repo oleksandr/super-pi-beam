@@ -200,7 +200,8 @@ defmodule SuperPi.CLIInteractiveTest do
       assert Doc.snapshot("conversation", conv.id, "pi.agent")["profile"] == "ask"
 
       resumed = Doc.snapshot("conversation", conv.id, "pi.agent")
-      assert System.tmp_dir!() in resumed["workspacePaths"]
+      assert resumed["approvedWorkspacePaths"] == [System.tmp_dir!()]
+      refute System.tmp_dir!() in resumed["workspacePaths"]
       assert resumed["workspaceApprovalScope"] == "conversation"
 
       assert Doc.snapshot("conversation", conv.id, "pi.agent")["settingsOverride"]["permissions"][
