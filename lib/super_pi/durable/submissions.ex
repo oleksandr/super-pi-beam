@@ -36,13 +36,16 @@ defmodule SuperPi.Durable.Submissions do
           {:ok, placed()} | {:duplicate, Submission.t()} | {:error, term()}
   def place_turn(conversation_id, request_id, content, prompt) do
     result =
-      Storage.commit(fn seq ->
-        with nil <- existing(conversation_id, request_id) do
-          store!(conversation_id, request_id, content, prompt, seq)
-        else
-          %Submission{} = submission -> Repo.active_repo().rollback({:duplicate, submission})
-        end
-      end)
+      Storage.commit(
+        fn seq ->
+          with nil <- existing(conversation_id, request_id) do
+            store!(conversation_id, request_id, content, prompt, seq)
+          else
+            %Submission{} = submission -> Repo.active_repo().rollback({:duplicate, submission})
+          end
+        end,
+        drain: {:conversation, conversation_id}
+      )
 
     case result do
       # `Storage.commit/1` returns the bare result on success and `{:error, reason}` on rollback.

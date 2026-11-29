@@ -2081,26 +2081,29 @@ defmodule SuperPi.Conversation.Machine do
     in_tok = Map.get(usage, "input_tokens") || Map.get(usage, :input_tokens) || 0
     out_tok = Map.get(usage, "output_tokens") || Map.get(usage, :output_tokens) || 0
 
-    Storage.commit(fn seq ->
-      # Read inside the transaction, from the database, so concurrent writers add up.
-      current =
-        SuperPi.Durable.Doc.snapshot_for_update("conversation", conversation_id, "pi.usage") ||
-          %{}
+    Storage.commit(
+      fn seq ->
+        # Read inside the transaction, from the database, so concurrent writers add up.
+        current =
+          SuperPi.Durable.Doc.snapshot_for_update("conversation", conversation_id, "pi.usage") ||
+            %{}
 
-      cur_in = Map.get(current, "inputTokens", 0)
-      cur_out = Map.get(current, "outputTokens", 0)
+        cur_in = Map.get(current, "inputTokens", 0)
+        cur_out = Map.get(current, "outputTokens", 0)
 
-      updated = %{
-        "inputTokens" => cur_in + in_tok,
-        "outputTokens" => cur_out + out_tok,
-        "lastTurnInputTokens" => in_tok,
-        "lastTurnOutputTokens" => out_tok,
-        "updatedAt" => Clock.system_ms()
-      }
+        updated = %{
+          "inputTokens" => cur_in + in_tok,
+          "outputTokens" => cur_out + out_tok,
+          "lastTurnInputTokens" => in_tok,
+          "lastTurnOutputTokens" => out_tok,
+          "updatedAt" => Clock.system_ms()
+        }
 
-      SuperPi.Durable.Doc.put_doc("conversation", conversation_id, "pi.usage", updated, seq)
-      updated
-    end)
+        SuperPi.Durable.Doc.put_doc("conversation", conversation_id, "pi.usage", updated, seq)
+        updated
+      end,
+      drain: {:conversation, conversation_id}
+    )
     |> case do
       {:ok, updated} when is_map(updated) -> {:ok, usage_totals(updated, in_tok, out_tok)}
       %{} = updated -> {:ok, usage_totals(updated, in_tok, out_tok)}

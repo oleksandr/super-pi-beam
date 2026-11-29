@@ -18,15 +18,29 @@ defmodule SuperPi.Durable.Storage do
 
   def root_conversation_id, do: @root_conversation_id
 
+  @typedoc "Which pending deferred documents a commit writes: all, none, or those of one conversation."
+  @type drain :: :all | :none | {:conversation, integer()}
+
   @doc """
-  Executes a durable commit, first draining any pending deferred updates (`REQ-DUR-05`)
+  Executes a durable commit, first draining pending deferred updates (`REQ-DUR-05`)
   and allocating a monotonic `seq` number.
+
+  Option `:drain` selects the pending deferred documents that this commit writes:
+
+    * `{:conversation, id}` drains only the documents of that conversation. A writer of one
+      conversation must not pay for the staged documents of the others. The periodic
+      `DeferredFlusher` tick persists those.
+    * `:none` drains nothing.
+    * `:all` (the default, for a caller that has no conversation) drains every pending document.
+
+  A commit that drains nothing takes no extra `seq`.
   """
-  def commit(fun) when is_function(fun, 1) do
+  @spec commit((integer() -> result), [{:drain, drain()}]) :: result | {:error, term()}
+        when result: var
+  def commit(fun, commit_opts \\ []) when is_function(fun, 1) do
     opts = tx_opts()
 
-    DeferredFlusher.ensure_pending_ets!()
-    items_to_drain = :ets.tab2list(:super_pi_deferred_pending)
+    items_to_drain = pending_items(Keyword.get(commit_opts, :drain, :all))
 
     Process.put(:super_pi_tx_doc_keys, [])
 
@@ -87,6 +101,21 @@ defmodule SuperPi.Durable.Storage do
       end
 
     result
+  end
+
+  defp pending_items(drain) do
+    DeferredFlusher.ensure_pending_ets!()
+
+    case drain do
+      :all ->
+        :ets.tab2list(:super_pi_deferred_pending)
+
+      :none ->
+        []
+
+      {:conversation, id} ->
+        :ets.match_object(:super_pi_deferred_pending, {{"conversation", id, :_, :_}, :_})
+    end
   end
 
   @doc """
@@ -174,26 +203,29 @@ defmodule SuperPi.Durable.Storage do
     agent_override = Keyword.get(opts, :agent, %{})
     explicit_id = Keyword.get(opts, :id)
 
-    commit(fn seq ->
-      attrs = %{
-        owner_kind: owner_kind,
-        owner_task_id: owner_task_id,
-        parent_conversation_id: parent_conversation_id,
-        parent_entry_id: parent_entry_id,
-        created_seq: seq
-      }
+    commit(
+      fn seq ->
+        attrs = %{
+          owner_kind: owner_kind,
+          owner_task_id: owner_task_id,
+          parent_conversation_id: parent_conversation_id,
+          parent_entry_id: parent_entry_id,
+          created_seq: seq
+        }
 
-      attrs = if explicit_id, do: Map.put(attrs, :id, explicit_id), else: attrs
+        attrs = if explicit_id, do: Map.put(attrs, :id, explicit_id), else: attrs
 
-      conv =
-        %Conversation{}
-        |> Conversation.changeset(attrs)
-        |> Repo.insert!()
+        conv =
+          %Conversation{}
+          |> Conversation.changeset(attrs)
+          |> Repo.insert!()
 
-      init_builtin_docs!(conv.id, agent_override, seq)
-      put_owner(conv.id, Keyword.get(opts, :owner), seq)
-      conv
-    end)
+        init_builtin_docs!(conv.id, agent_override, seq)
+        put_owner(conv.id, Keyword.get(opts, :owner), seq)
+        conv
+      end,
+      drain: if(explicit_id, do: {:conversation, explicit_id}, else: :none)
+    )
   end
 
   # `pi.owner` is written in the commit that creates the conversation, so a crash cannot leave an
@@ -216,33 +248,36 @@ defmodule SuperPi.Durable.Storage do
     owner_task_id = Keyword.get(opts, :owner_task_id)
     agent_override = Keyword.get(opts, :agent, %{})
 
-    commit(fn seq ->
-      target_entry = Repo.get!(Entry, at_entry_id)
+    commit(
+      fn seq ->
+        target_entry = Repo.get!(Entry, at_entry_id)
 
-      if target_entry.conversation_id != parent_conversation_id do
-        Repo.active_repo().rollback(:foreign_entry)
-      end
+        if target_entry.conversation_id != parent_conversation_id do
+          Repo.active_repo().rollback(:foreign_entry)
+        end
 
-      as_of_agent =
-        Doc.snapshot_as_of(parent_conversation_id, "pi.agent", target_entry.seq) || %{}
+        as_of_agent =
+          Doc.snapshot_as_of(parent_conversation_id, "pi.agent", target_entry.seq) || %{}
 
-      merged_agent = Map.merge(as_of_agent, agent_override)
+        merged_agent = Map.merge(as_of_agent, agent_override)
 
-      conv =
-        %Conversation{}
-        |> Conversation.changeset(%{
-          parent_conversation_id: parent_conversation_id,
-          parent_entry_id: at_entry_id,
-          owner_kind: owner_kind,
-          owner_task_id: owner_task_id,
-          created_seq: seq
-        })
-        |> Repo.insert!()
+        conv =
+          %Conversation{}
+          |> Conversation.changeset(%{
+            parent_conversation_id: parent_conversation_id,
+            parent_entry_id: at_entry_id,
+            owner_kind: owner_kind,
+            owner_task_id: owner_task_id,
+            created_seq: seq
+          })
+          |> Repo.insert!()
 
-      init_builtin_docs!(conv.id, merged_agent, seq)
-      put_owner(conv.id, Keyword.get(opts, :owner), seq)
-      conv
-    end)
+        init_builtin_docs!(conv.id, merged_agent, seq)
+        put_owner(conv.id, Keyword.get(opts, :owner), seq)
+        conv
+      end,
+      drain: {:conversation, parent_conversation_id}
+    )
   end
 
   @doc """
@@ -264,7 +299,9 @@ defmodule SuperPi.Durable.Storage do
   end
 
   defp do_append_entry(conversation_id, kind, data, head_opt, edits) do
-    commit(fn seq -> insert_entry!(conversation_id, seq, kind, data, head_opt, edits) end)
+    commit(fn seq -> insert_entry!(conversation_id, seq, kind, data, head_opt, edits) end,
+      drain: {:conversation, conversation_id}
+    )
   end
 
   @doc """
@@ -329,26 +366,29 @@ defmodule SuperPi.Durable.Storage do
     before = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
 
     updated =
-      commit(fn seq ->
-        # Read the database, not the cache: another node may have written the document.
-        current = Doc.snapshot_for_update("conversation", conversation_id, "pi.agent") || %{}
-        computed? = is_function(changes, 1)
-        changes = if computed?, do: changes.(current), else: changes
+      commit(
+        fn seq ->
+          # Read the database, not the cache: another node may have written the document.
+          current = Doc.snapshot_for_update("conversation", conversation_id, "pi.agent") || %{}
+          computed? = is_function(changes, 1)
+          changes = if computed?, do: changes.(current), else: changes
 
-        updated =
-          Enum.reduce(changes, current, fn
-            {k, nil}, acc -> Map.delete(acc, to_string(k))
-            {k, v}, acc -> Map.put(acc, to_string(k), v)
-          end)
-          |> SuperPi.ExecutionMode.enforce_policy()
+          updated =
+            Enum.reduce(changes, current, fn
+              {k, nil}, acc -> Map.delete(acc, to_string(k))
+              {k, v}, acc -> Map.put(acc, to_string(k), v)
+            end)
+            |> SuperPi.ExecutionMode.enforce_policy()
 
-        if computed? and updated == current do
-          current
-        else
-          {:ok, val} = Doc.put_doc("conversation", conversation_id, "pi.agent", updated, seq)
-          val
-        end
-      end)
+          if computed? and updated == current do
+            current
+          else
+            {:ok, val} = Doc.put_doc("conversation", conversation_id, "pi.agent", updated, seq)
+            val
+          end
+        end,
+        drain: {:conversation, conversation_id}
+      )
 
     # `mode_changed` tells a watcher that the permission mode moved (a client switched it, or a
     # handoff did), so a mode picker can follow.

@@ -4,7 +4,8 @@ defmodule SuperPi.Durable.DeferredFlusher do
 
   Streaming partial tokens and tool stdout commit to `:ets` every `100ms` so UI watchers see
   instant updates, and flush to SQLite/PostgreSQL lazily within `1000ms` or piggyback on the
-  next immediate commit.
+  next immediate commit of the same conversation (`Storage.commit/2`, option `:drain`). A tick
+  with nothing pending commits nothing.
   """
   use GenServer
 
@@ -32,10 +33,12 @@ defmodule SuperPi.Durable.DeferredFlusher do
   @doc """
   Flushes all pending deferred ETS updates to Ecto immediately (`REQ-DUR-05`).
   Safe to call inside or outside an existing Ecto transaction.
+
+  Does nothing when no document is pending. An empty commit would still take the global
+  sequence row lock, so an idle node would contend with every writer once per tick.
   """
   def flush_now! do
-    ensure_pending_ets!()
-    Storage.commit(fn _seq -> :ok end)
+    if pending_count() > 0, do: Storage.commit(fn _seq -> :ok end, drain: :all)
     :ok
   end
 
