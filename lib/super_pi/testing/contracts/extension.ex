@@ -36,6 +36,10 @@ defmodule SuperPi.Testing.Contracts.Extension do
 
   @compile {:no_warn_undefined, [StreamData, ExUnit.Assertions, ExUnit.AssertionError]}
 
+  # StreamData documents a tuple of generators as a generator. Dialyzer sees StreamData.t() as opaque
+  # and rejects the shorthand in `StreamData.map/2`.
+  @dialyzer :no_opaque
+
   # Execution modes the machine knows, plus one value it does not know.
   @modes ["plan", "accept-edits", "auto", "unknown-mode"]
   @tool_names [
