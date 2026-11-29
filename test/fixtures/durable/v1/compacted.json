@@ -1,0 +1,436 @@
+{
+  "global_seq": 14,
+  "migration_version": "20261031000001",
+  "root_conversation_id": 1,
+  "schema_version": 1,
+  "shape": "compacted",
+  "tables": {
+    "conversations": [
+      {
+        "created_seq": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.637214Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.637214Z"
+      }
+    ],
+    "document_revisions": [
+      {
+        "document_id": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.637452Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "model": "m"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 2,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.637679Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "sessionId": "01a22722-6e65-7645-9a30-af3bea15b9a1"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.637891Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "status": "idle"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 4,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.638115Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.638270Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      }
+    ],
+    "documents": [
+      {
+        "created_seq": 1,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.637369Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.637369Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.637581Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.637581Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.637830Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.637830Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.638048Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.638048Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.638219Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.638219Z"
+      }
+    ],
+    "entries": [
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.638395Z",
+        "kind": "pi.message",
+        "seq": 2,
+        "updated_at": "2026-11-29T11:48:17.638395Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 1 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.638489Z",
+        "kind": "pi.message",
+        "seq": 3,
+        "updated_at": "2026-11-29T11:48:17.638489Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.638581Z",
+        "kind": "pi.message",
+        "seq": 4,
+        "updated_at": "2026-11-29T11:48:17.638581Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 2 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.638668Z",
+        "kind": "pi.message",
+        "seq": 5,
+        "updated_at": "2026-11-29T11:48:17.638668Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.638745Z",
+        "kind": "pi.message",
+        "seq": 6,
+        "updated_at": "2026-11-29T11:48:17.638745Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 3 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 6,
+        "inserted_at": "2026-11-29T11:48:17.638823Z",
+        "kind": "pi.message",
+        "seq": 7,
+        "updated_at": "2026-11-29T11:48:17.638823Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.638900Z",
+        "kind": "pi.message",
+        "seq": 8,
+        "updated_at": "2026-11-29T11:48:17.638900Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 4 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 8,
+        "inserted_at": "2026-11-29T11:48:17.638966Z",
+        "kind": "pi.message",
+        "seq": 9,
+        "updated_at": "2026-11-29T11:48:17.638966Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 9,
+        "inserted_at": "2026-11-29T11:48:17.639033Z",
+        "kind": "pi.message",
+        "seq": 10,
+        "updated_at": "2026-11-29T11:48:17.639033Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 5 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.639130Z",
+        "kind": "pi.message",
+        "seq": 11,
+        "updated_at": "2026-11-29T11:48:17.639130Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Question 6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 11,
+        "inserted_at": "2026-11-29T11:48:17.639265Z",
+        "kind": "pi.message",
+        "seq": 12,
+        "updated_at": "2026-11-29T11:48:17.639265Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "Answer 6 yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 12,
+        "inserted_at": "2026-11-29T11:48:17.639370Z",
+        "kind": "pi.message",
+        "seq": 13,
+        "updated_at": "2026-11-29T11:48:17.639370Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "compactedCount": 10,
+          "keptCount": 2,
+          "mode": "threshold",
+          "summary": "[threshold compaction summary covering 10 historical messages]"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": 11,
+        "id": 13,
+        "inserted_at": "2026-11-29T11:48:17.639641Z",
+        "kind": "pi.compaction",
+        "seq": 14,
+        "updated_at": "2026-11-29T11:48:17.639641Z"
+      }
+    ],
+    "submissions": [],
+    "tasks": []
+  }
+}

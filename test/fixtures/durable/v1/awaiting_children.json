@@ -1,0 +1,802 @@
+{
+  "global_seq": 24,
+  "migration_version": "20261031000001",
+  "root_conversation_id": 1,
+  "schema_version": 1,
+  "shape": "awaiting_children",
+  "tables": {
+    "conversations": [
+      {
+        "created_seq": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.642842Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.642842Z"
+      },
+      {
+        "created_seq": 17,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.660322Z",
+        "owner_kind": "task",
+        "owner_task_id": 1,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.660322Z"
+      }
+    ],
+    "document_revisions": [
+      {
+        "document_id": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.643101Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "executionMode": "auto",
+          "model": "m",
+          "workspacePaths": [
+            "/Users/oleksandr.lobunetsphysicsx.ai/Work/oleksandr/super-pi-beam.agent-a3ed26912309343eb"
+          ]
+        },
+        "version": 1
+      },
+      {
+        "document_id": 2,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.643329Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "sessionId": "01a22722-6e6b-74c0-9b26-13b1e2fafdb6"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 4,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.643749Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.643966Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.646255Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/toolProviders",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/pluginToolNames",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/modeProviders",
+              "value": []
+            }
+          ]
+        },
+        "seq": 3,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.648600Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools/0",
+              "value": {
+                "description": "Delegate focused tasks to isolated subagents. Each runs its own model loop with a fresh context window. Roles scout, planner, reviewer and researcher are read-only. A worker may edit, within your permissions. Give either `role` and `prompt`, or `tasks` (a list of role and prompt pairs) to run several at once. This call does not wait. It returns at once with an acknowledgement that names the subagents, and the subagents run in the background. Their answers are NOT in this tool result: when every subagent has ended, each answer arrives as a separate message at the start of your next turn step. After you call this tool, end your step. Do not call it again for the same work and do not assume the delegation produced nothing. Delegate all independent tasks in ONE call. With `wait_policy` \"fail_fast\" you are woken as soon as one subagent fails, and the others are stopped.",
+                "effects": [
+                  "state_write"
+                ],
+                "name": "delegate_subagent",
+                "parameters": {
+                  "properties": {
+                    "prompt": {
+                      "description": "Complete task description. The subagent sees nothing else from this conversation.",
+                      "type": "string"
+                    },
+                    "role": {
+                      "description": "Role of the subagent",
+                      "enum": [
+                        "scout",
+                        "planner",
+                        "reviewer",
+                        "researcher",
+                        "worker"
+                      ],
+                      "type": "string"
+                    },
+                    "tasks": {
+                      "description": "Several tasks to run concurrently",
+                      "items": {
+                        "properties": {
+                          "prompt": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "enum": [
+                              "scout",
+                              "planner",
+                              "reviewer",
+                              "researcher",
+                              "worker"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "role",
+                          "prompt"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "timeout_ms": {
+                      "description": "Maximum run time per subagent in milliseconds",
+                      "type": "integer"
+                    },
+                    "wait_policy": {
+                      "description": "all (default): wake when every subagent has ended. fail_fast: wake at once when one fails and stop the others.",
+                      "enum": [
+                        "all",
+                        "fail_fast"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        },
+        "seq": 10,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 12,
+        "inserted_at": "2026-11-29T11:48:17.652677Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 14,
+        "value": {
+          "inputTokens": 0,
+          "lastTurnInputTokens": 0,
+          "lastTurnOutputTokens": 0,
+          "outputTokens": 0,
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 6,
+        "id": 13,
+        "inserted_at": "2026-11-29T11:48:17.660580Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "dangerouslySkipPermissions": false,
+          "effort": "high",
+          "executionMode": "plan",
+          "maxExecutionMode": "plan",
+          "modeProviders": [],
+          "model": "m",
+          "pluginToolNames": [],
+          "subagentDepth": 1,
+          "systemSections": [
+            {
+              "content": "You are a scout. Explore the codebase quickly and report where things are and how they connect. Read only. Answer concisely with file paths.",
+              "id": "core"
+            }
+          ],
+          "toolProviders": [],
+          "tools": [
+            {
+              "description": "List non-ignored files in a directory tree",
+              "exposure": "direct",
+              "name": "find"
+            },
+            {
+              "description": "Search files by regex pattern",
+              "exposure": "direct",
+              "name": "grep"
+            },
+            {
+              "description": "List immediate directory entries",
+              "exposure": "direct",
+              "name": "ls"
+            },
+            {
+              "description": "Read file contents with optional line offset and limit",
+              "exposure": "direct",
+              "name": "read"
+            },
+            {
+              "description": "Search and activate deferred tools by keyword",
+              "exposure": "model_only",
+              "name": "tool_search"
+            }
+          ],
+          "workspacePaths": [
+            "/Users/oleksandr.lobunetsphysicsx.ai/Work/oleksandr/super-pi-beam.agent-a3ed26912309343eb"
+          ]
+        },
+        "version": 1
+      },
+      {
+        "document_id": 7,
+        "id": 14,
+        "inserted_at": "2026-11-29T11:48:17.660825Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "sessionId": "01a22722-6e7c-7825-9b57-36a843cb6dd2"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 8,
+        "id": 15,
+        "inserted_at": "2026-11-29T11:48:17.661069Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "status": "idle"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 9,
+        "id": 16,
+        "inserted_at": "2026-11-29T11:48:17.661353Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 10,
+        "id": 17,
+        "inserted_at": "2026-11-29T11:48:17.661586Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      },
+      {
+        "document_id": 11,
+        "id": 18,
+        "inserted_at": "2026-11-29T11:48:17.661834Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "principal": "anonymous"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 6,
+        "id": 19,
+        "inserted_at": "2026-11-29T11:48:17.662625Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/subagentTaskId",
+              "value": 2
+            }
+          ]
+        },
+        "seq": 19,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 20,
+        "inserted_at": "2026-11-29T11:48:17.673669Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 21,
+        "value": {
+          "status": "executing_tools",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 21,
+        "inserted_at": "2026-11-29T11:48:17.679939Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 23,
+        "value": {
+          "status": "awaiting_children",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      }
+    ],
+    "documents": [
+      {
+        "created_seq": 1,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.642984Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.642984Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.643242Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.643242Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.643469Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.643469Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.643688Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.643688Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.643895Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.643895Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 6,
+        "inserted_at": "2026-11-29T11:48:17.660450Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.660450Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.660723Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.660723Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 8,
+        "inserted_at": "2026-11-29T11:48:17.660955Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.660955Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 9,
+        "inserted_at": "2026-11-29T11:48:17.661223Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.661223Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.661483Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.661483Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "current",
+        "history_policy": "latest",
+        "id": 11,
+        "inserted_at": "2026-11-29T11:48:17.661718Z",
+        "key": "",
+        "kind": "pi.owner",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.661718Z"
+      }
+    ],
+    "entries": [
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "delegate please",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.647515Z",
+        "kind": "pi.message",
+        "seq": 6,
+        "updated_at": "2026-11-29T11:48:17.647515Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "mode": "full",
+          "sections": [
+            {
+              "content": "You are Super-Pi-BEAM.",
+              "id": "core"
+            }
+          ],
+          "tools": [
+            {
+              "description": "Delegate focused tasks to isolated subagents. Each runs its own model loop with a fresh context window. Roles scout, planner, reviewer and researcher are read-only. A worker may edit, within your permissions. Give either `role` and `prompt`, or `tasks` (a list of role and prompt pairs) to run several at once. This call does not wait. It returns at once with an acknowledgement that names the subagents, and the subagents run in the background. Their answers are NOT in this tool result: when every subagent has ended, each answer arrives as a separate message at the start of your next turn step. After you call this tool, end your step. Do not call it again for the same work and do not assume the delegation produced nothing. Delegate all independent tasks in ONE call. With `wait_policy` \"fail_fast\" you are woken as soon as one subagent fails, and the others are stopped.",
+              "name": "delegate_subagent",
+              "parameters": {
+                "properties": {
+                  "prompt": {
+                    "description": "Complete task description. The subagent sees nothing else from this conversation.",
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "Role of the subagent",
+                    "enum": [
+                      "scout",
+                      "planner",
+                      "reviewer",
+                      "researcher",
+                      "worker"
+                    ],
+                    "type": "string"
+                  },
+                  "tasks": {
+                    "description": "Several tasks to run concurrently",
+                    "items": {
+                      "properties": {
+                        "prompt": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "enum": [
+                            "scout",
+                            "planner",
+                            "reviewer",
+                            "researcher",
+                            "worker"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "prompt"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "timeout_ms": {
+                    "description": "Maximum run time per subagent in milliseconds",
+                    "type": "integer"
+                  },
+                  "wait_policy": {
+                    "description": "all (default): wake when every subagent has ended. fail_fast: wake at once when one fails and stop the others.",
+                    "enum": [
+                      "all",
+                      "fail_fast"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.651488Z",
+        "kind": "pi.system",
+        "seq": 11,
+        "updated_at": "2026-11-29T11:48:17.651488Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "arguments": {
+                "prompt": "where is the router?",
+                "role": "scout"
+              },
+              "id": "d1",
+              "name": "delegate_subagent",
+              "type": "tool_call"
+            }
+          ],
+          "role": "assistant",
+          "usage": {}
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.652892Z",
+        "kind": "pi.message",
+        "seq": 15,
+        "updated_at": "2026-11-29T11:48:17.652892Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": "Started 1 subagent(s) in the background. This is an acknowledgement, not their answer.\n- scout: child conversation 2\nTheir answers will arrive as separate messages when all have ended. End your step now.",
+          "details": {
+            "child_conversation_ids": [
+              2
+            ],
+            "count": 1,
+            "status": "started"
+          },
+          "is_error": false,
+          "name": "delegate_subagent",
+          "role": "tool",
+          "structured_output": {
+            "subagents": [
+              {
+                "child_conversation_id": 2,
+                "role": "scout",
+                "status": "started",
+                "task_id": 2
+              }
+            ]
+          },
+          "tool_call_id": "d1"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.673817Z",
+        "kind": "pi.message",
+        "seq": 22,
+        "updated_at": "2026-11-29T11:48:17.673817Z"
+      }
+    ],
+    "submissions": [],
+    "tasks": [
+      {
+        "abandon_on_restart": false,
+        "abort_requested": false,
+        "attempt": 0,
+        "background": false,
+        "conversation_id": 1,
+        "created_seq": 7,
+        "id": 1,
+        "input": {
+          "prompt": "delegate please"
+        },
+        "inserted_at": "2026-11-29T11:48:17.647640Z",
+        "kind": "pi.generation",
+        "lease": "FeSijrwnZrl7iH3Qp2_7eA",
+        "lease_expires_ms": 1772949629999,
+        "owner_node": "nonode@nohost",
+        "owner_task_id": null,
+        "phase": "awaiting_children",
+        "restart_limit": 5,
+        "result": null,
+        "sleep_until": null,
+        "state": {
+          "children": [
+            {
+              "child_conversation_id": 2,
+              "role": "scout",
+              "task_id": 2
+            }
+          ],
+          "phase": "awaiting_children"
+        },
+        "status": "waiting",
+        "updated_at": "2026-11-29T11:48:17.673300Z",
+        "updated_seq": 20,
+        "version": 1,
+        "wait_policy": "all_settled",
+        "waiting_on_task_ids": {
+          "ids": [
+            2
+          ]
+        }
+      },
+      {
+        "abandon_on_restart": false,
+        "abort_requested": false,
+        "attempt": 0,
+        "background": false,
+        "conversation_id": 1,
+        "created_seq": 18,
+        "id": 2,
+        "input": {
+          "child_conversation_id": 2,
+          "prompt": "where is the router?",
+          "role": "scout"
+        },
+        "inserted_at": "2026-11-29T11:48:17.662194Z",
+        "kind": "pi.subagent",
+        "lease": null,
+        "lease_expires_ms": null,
+        "owner_node": null,
+        "owner_task_id": 1,
+        "phase": "init",
+        "restart_limit": 5,
+        "result": null,
+        "sleep_until": null,
+        "state": {
+          "phase": "init"
+        },
+        "status": "pending",
+        "updated_at": "2026-11-29T11:48:17.662194Z",
+        "updated_seq": 18,
+        "version": 1,
+        "wait_policy": null,
+        "waiting_on_task_ids": {
+          "ids": []
+        }
+      }
+    ]
+  }
+}

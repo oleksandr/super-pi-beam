@@ -1,0 +1,390 @@
+{
+  "global_seq": 18,
+  "migration_version": "20261031000001",
+  "root_conversation_id": 1,
+  "schema_version": 1,
+  "shape": "mid_tool",
+  "tables": {
+    "conversations": [
+      {
+        "created_seq": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.696152Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.696152Z"
+      }
+    ],
+    "document_revisions": [
+      {
+        "document_id": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.696421Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "model": "m"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 2,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.696607Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "sessionId": "01a22722-6ea0-7b6e-9efc-73b512a4cb77"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 4,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.696942Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.697128Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.697718Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/toolProviders",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/pluginToolNames",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/modeProviders",
+              "value": []
+            }
+          ]
+        },
+        "seq": 3,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.699968Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools/0",
+              "value": {
+                "description": "Applies a key to the test ledger and returns how often it was applied.",
+                "effects": [
+                  "state_write"
+                ],
+                "name": "ledger_apply",
+                "parameters": {
+                  "properties": {
+                    "key": {
+                      "description": "Key to apply",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          ]
+        },
+        "seq": 10,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 11,
+        "inserted_at": "2026-11-29T11:48:17.701036Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 13,
+        "value": {
+          "status": "streaming_llm",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 12,
+        "inserted_at": "2026-11-29T11:48:17.701421Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 14,
+        "value": {
+          "inputTokens": 0,
+          "lastTurnInputTokens": 0,
+          "lastTurnOutputTokens": 0,
+          "outputTokens": 0,
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 13,
+        "inserted_at": "2026-11-29T11:48:17.702237Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "status": "executing_tools",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      }
+    ],
+    "documents": [
+      {
+        "created_seq": 1,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.696313Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.696313Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.696544Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.696544Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.696716Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.696716Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.696885Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.696885Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.697049Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.697049Z"
+      }
+    ],
+    "entries": [
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "apply the key",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.698980Z",
+        "kind": "pi.message",
+        "seq": 6,
+        "updated_at": "2026-11-29T11:48:17.698980Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "mode": "full",
+          "sections": [
+            {
+              "content": "You are Super-Pi-BEAM.",
+              "id": "core"
+            }
+          ],
+          "tools": [
+            {
+              "description": "Applies a key to the test ledger and returns how often it was applied.",
+              "name": "ledger_apply",
+              "parameters": {
+                "properties": {
+                  "key": {
+                    "description": "Key to apply",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "type": "object"
+              }
+            }
+          ]
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.700221Z",
+        "kind": "pi.system",
+        "seq": 11,
+        "updated_at": "2026-11-29T11:48:17.700221Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "arguments": {
+                "key": "k"
+              },
+              "id": "call_1",
+              "name": "ledger_apply",
+              "type": "tool_call"
+            }
+          ],
+          "role": "assistant",
+          "usage": {}
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.701632Z",
+        "kind": "pi.message",
+        "seq": 15,
+        "updated_at": "2026-11-29T11:48:17.701632Z"
+      }
+    ],
+    "submissions": [],
+    "tasks": [
+      {
+        "abandon_on_restart": false,
+        "abort_requested": false,
+        "attempt": 0,
+        "background": false,
+        "conversation_id": 1,
+        "created_seq": 7,
+        "id": 1,
+        "input": {
+          "prompt": "apply the key"
+        },
+        "inserted_at": "2026-11-29T11:48:17.699083Z",
+        "kind": "pi.generation",
+        "lease": "H5UGoy-JXMYrCiwxUbS73Q",
+        "lease_expires_ms": 1772949630000,
+        "owner_node": "ghost@nowhere.invalid",
+        "owner_task_id": null,
+        "phase": "executing_tools",
+        "restart_limit": 5,
+        "result": null,
+        "sleep_until": null,
+        "state": {
+          "phase": "executing_tools",
+          "toolCount": 1
+        },
+        "status": "running",
+        "updated_at": "2026-11-29T11:48:17.701817Z",
+        "updated_seq": 16,
+        "version": 1,
+        "wait_policy": null,
+        "waiting_on_task_ids": {
+          "ids": []
+        }
+      }
+    ]
+  }
+}

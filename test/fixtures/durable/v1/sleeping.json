@@ -1,0 +1,293 @@
+{
+  "global_seq": 14,
+  "migration_version": "20261031000001",
+  "root_conversation_id": 1,
+  "schema_version": 1,
+  "shape": "sleeping",
+  "tables": {
+    "conversations": [
+      {
+        "created_seq": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.706210Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.706210Z"
+      }
+    ],
+    "document_revisions": [
+      {
+        "document_id": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.706420Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "model": "m"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 2,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.706596Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "sessionId": "01a22722-6eaa-7cdf-b2a4-142c753d2d7a"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 4,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.706982Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.707148Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.707993Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/toolProviders",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/pluginToolNames",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/modeProviders",
+              "value": []
+            }
+          ]
+        },
+        "seq": 3,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 9,
+        "inserted_at": "2026-11-29T11:48:17.710294Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 9,
+        "value": {
+          "status": "preparing_request",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.720031Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 13,
+        "value": {
+          "status": "sleeping_backoff",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      }
+    ],
+    "documents": [
+      {
+        "created_seq": 1,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.706343Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.706343Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.706533Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.706533Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.706707Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.706707Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.706911Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.706911Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.707096Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.707096Z"
+      }
+    ],
+    "entries": [
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "hello there",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.709347Z",
+        "kind": "pi.message",
+        "seq": 6,
+        "updated_at": "2026-11-29T11:48:17.709347Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "mode": "full",
+          "sections": [
+            {
+              "content": "You are Super-Pi-BEAM.",
+              "id": "core"
+            }
+          ],
+          "tools": []
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.710453Z",
+        "kind": "pi.system",
+        "seq": 10,
+        "updated_at": "2026-11-29T11:48:17.710453Z"
+      }
+    ],
+    "submissions": [],
+    "tasks": [
+      {
+        "abandon_on_restart": false,
+        "abort_requested": false,
+        "attempt": 0,
+        "background": false,
+        "conversation_id": 1,
+        "created_seq": 7,
+        "id": 1,
+        "input": {
+          "prompt": "hello there"
+        },
+        "inserted_at": "2026-11-29T11:48:17.709487Z",
+        "kind": "pi.generation",
+        "lease": "PVEhv713LpaYsw64JnlmNA",
+        "lease_expires_ms": 1772949630000,
+        "owner_node": "nonode@nohost",
+        "owner_task_id": null,
+        "phase": "backoff",
+        "restart_limit": 5,
+        "result": null,
+        "sleep_until": "2026-03-08T06:01:00.000000Z",
+        "state": {
+          "llm_retries": 1,
+          "phase": "backoff"
+        },
+        "status": "sleeping",
+        "updated_at": "2026-11-29T11:48:17.716799Z",
+        "updated_seq": 12,
+        "version": 1,
+        "wait_policy": null,
+        "waiting_on_task_ids": {
+          "ids": []
+        }
+      }
+    ]
+  }
+}

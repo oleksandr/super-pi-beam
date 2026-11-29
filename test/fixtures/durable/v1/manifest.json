@@ -1,0 +1,14 @@
+{
+  "files": {
+    "awaiting_children.json": "28f316722358e71f444de435c073fe6cec75f2965dfbe58e37b829a6cf539b7a",
+    "compacted.json": "fff9b80d3ed225d91b2256acea4363b3a9800a9d67a0ceb27095fda7dc95601e",
+    "forked.json": "05a5597c958ab36c66566bed186754504a4503f7a30b39ca4e400fd9cefd83b3",
+    "idle.json": "83cbd7280b587ea5a299c2e03ad5775bfc5a27415047bea8855b94d604554389",
+    "mid_tool.json": "d77f5014ad86d131ddb65e0af5a1b2ba9fd913f34bb898e04dbbbb233053319c",
+    "mid_tool_prelease.json": "79fb5839c69f9b6b5e4f841159427c5f80ab72cd56247278736dc02ff9265834",
+    "sleeping.json": "219f1fbc3c43cad3125e78472a0aa8fe39019bdb4bd866aae0235a4c4c294a45"
+  },
+  "migration_version": "20261031000001",
+  "schema_version": 1,
+  "version": "v1"
+}

@@ -1,0 +1,495 @@
+{
+  "global_seq": 17,
+  "migration_version": "20261031000001",
+  "root_conversation_id": 2,
+  "schema_version": 1,
+  "shape": "forked",
+  "tables": {
+    "conversations": [
+      {
+        "created_seq": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.548273Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": null,
+        "parent_entry_id": null,
+        "updated_at": "2026-11-29T11:48:17.548273Z"
+      },
+      {
+        "created_seq": 17,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.628061Z",
+        "owner_kind": "ownerless",
+        "owner_task_id": null,
+        "parent_conversation_id": 1,
+        "parent_entry_id": 3,
+        "updated_at": "2026-11-29T11:48:17.628061Z"
+      }
+    ],
+    "document_revisions": [
+      {
+        "document_id": 1,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.552764Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "model": "m"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 2,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.560031Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "sessionId": "01a22722-6e17-758d-bfd5-d479074ac1dd"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 4,
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.560716Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.560988Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 1,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      },
+      {
+        "document_id": 1,
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.587104Z",
+        "is_checkpoint_base": false,
+        "ops": {
+          "ops": [
+            {
+              "op": "add",
+              "path": "/tools",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/toolProviders",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/pluginToolNames",
+              "value": []
+            },
+            {
+              "op": "add",
+              "path": "/modeProviders",
+              "value": []
+            }
+          ]
+        },
+        "seq": 3,
+        "value": null,
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.621828Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 12,
+        "value": {
+          "status": "streaming_llm",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 5,
+        "id": 11,
+        "inserted_at": "2026-11-29T11:48:17.622223Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 13,
+        "value": {
+          "inputTokens": 0,
+          "lastTurnInputTokens": 0,
+          "lastTurnOutputTokens": 0,
+          "outputTokens": 0,
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 3,
+        "id": 12,
+        "inserted_at": "2026-11-29T11:48:17.625480Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 16,
+        "value": {
+          "status": "idle",
+          "updatedAt": 1772949600000
+        },
+        "version": 1
+      },
+      {
+        "document_id": 6,
+        "id": 13,
+        "inserted_at": "2026-11-29T11:48:17.628356Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "modeProviders": [],
+          "model": "m",
+          "pluginToolNames": [],
+          "toolProviders": [],
+          "tools": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 7,
+        "id": 14,
+        "inserted_at": "2026-11-29T11:48:17.628625Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "sessionId": "01a22722-6e5c-7dbd-96bb-62060b11b46a"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 8,
+        "id": 15,
+        "inserted_at": "2026-11-29T11:48:17.628992Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "status": "idle"
+        },
+        "version": 1
+      },
+      {
+        "document_id": 9,
+        "id": 16,
+        "inserted_at": "2026-11-29T11:48:17.629261Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "queued": []
+        },
+        "version": 1
+      },
+      {
+        "document_id": 10,
+        "id": 17,
+        "inserted_at": "2026-11-29T11:48:17.629527Z",
+        "is_checkpoint_base": true,
+        "ops": {
+          "ops": []
+        },
+        "seq": 17,
+        "value": {
+          "costUsd": 0.0,
+          "inputTokens": 0,
+          "outputTokens": 0
+        },
+        "version": 1
+      }
+    ],
+    "documents": [
+      {
+        "created_seq": 1,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.551661Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.551661Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.559792Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.559792Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.560292Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.560292Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 4,
+        "inserted_at": "2026-11-29T11:48:17.560612Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.560612Z"
+      },
+      {
+        "created_seq": 1,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 5,
+        "inserted_at": "2026-11-29T11:48:17.560891Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 1,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.560891Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "as_of",
+        "history_policy": "rewindable",
+        "id": 6,
+        "inserted_at": "2026-11-29T11:48:17.628237Z",
+        "key": "",
+        "kind": "pi.agent",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.628237Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 7,
+        "inserted_at": "2026-11-29T11:48:17.628522Z",
+        "key": "",
+        "kind": "pi.provider",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.628522Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 8,
+        "inserted_at": "2026-11-29T11:48:17.628855Z",
+        "key": "",
+        "kind": "pi.live",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.628855Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 9,
+        "inserted_at": "2026-11-29T11:48:17.629152Z",
+        "key": "",
+        "kind": "pi.inbox",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.629152Z"
+      },
+      {
+        "created_seq": 17,
+        "fork_policy": "initial",
+        "history_policy": "latest",
+        "id": 10,
+        "inserted_at": "2026-11-29T11:48:17.629416Z",
+        "key": "",
+        "kind": "pi.usage",
+        "retired_seq": null,
+        "scope_id": 2,
+        "scope_kind": "conversation",
+        "updated_at": "2026-11-29T11:48:17.629416Z"
+      }
+    ],
+    "entries": [
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "first question",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 1,
+        "inserted_at": "2026-11-29T11:48:17.598636Z",
+        "kind": "pi.message",
+        "seq": 6,
+        "updated_at": "2026-11-29T11:48:17.598636Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "mode": "full",
+          "sections": [
+            {
+              "content": "You are Super-Pi-BEAM.",
+              "id": "core"
+            }
+          ],
+          "tools": []
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 2,
+        "inserted_at": "2026-11-29T11:48:17.611392Z",
+        "kind": "pi.system",
+        "seq": 10,
+        "updated_at": "2026-11-29T11:48:17.611392Z"
+      },
+      {
+        "conversation_id": 1,
+        "data": {
+          "content": [
+            {
+              "text": "first answer",
+              "type": "text"
+            }
+          ],
+          "role": "assistant",
+          "usage": {}
+        },
+        "edits": {
+          "items": []
+        },
+        "head_entry_id": null,
+        "id": 3,
+        "inserted_at": "2026-11-29T11:48:17.622441Z",
+        "kind": "pi.message",
+        "seq": 14,
+        "updated_at": "2026-11-29T11:48:17.622441Z"
+      }
+    ],
+    "submissions": [],
+    "tasks": [
+      {
+        "abandon_on_restart": false,
+        "abort_requested": false,
+        "attempt": 0,
+        "background": false,
+        "conversation_id": 1,
+        "created_seq": 7,
+        "id": 1,
+        "input": {
+          "prompt": "first question"
+        },
+        "inserted_at": "2026-11-29T11:48:17.599794Z",
+        "kind": "pi.generation",
+        "lease": "Rir5m6-Ant0kOA9vf9kPUA",
+        "lease_expires_ms": 1772949629999,
+        "owner_node": "nonode@nohost",
+        "owner_task_id": null,
+        "phase": "streaming_llm",
+        "restart_limit": 5,
+        "result": {
+          "assistantMessage": {
+            "content": [
+              {
+                "text": "first answer",
+                "type": "text"
+              }
+            ],
+            "role": "assistant"
+          }
+        },
+        "sleep_until": null,
+        "state": {
+          "llm_retries": 0,
+          "model": "m",
+          "phase": "streaming_llm"
+        },
+        "status": "completed",
+        "updated_at": "2026-11-29T11:48:17.622868Z",
+        "updated_seq": 15,
+        "version": 1,
+        "wait_policy": null,
+        "waiting_on_task_ids": {
+          "ids": []
+        }
+      }
+    ]
+  }
+}
