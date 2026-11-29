@@ -6,6 +6,7 @@ defmodule SuperPi.FailoverTest do
   use SuperPi.DataCase, async: false
 
   import Ecto.Query
+  import SuperPi.Testing.Wait, only: [eventually: 2]
 
   alias SuperPi.Conversation.{Locator, Machine}
   alias SuperPi.Durable.{Storage, TaskEngine}
@@ -40,14 +41,15 @@ defmodule SuperPi.FailoverTest do
     pid
   end
 
-  defp await_status(task_id, status, tries \\ 100) do
-    task = Repo.get!(Task, task_id)
-
-    cond do
-      task.status == status -> task
-      tries == 0 -> flunk("task #{task_id} is #{task.status}, expected #{status}")
-      true -> Process.sleep(50) && await_status(task_id, status, tries - 1)
-    end
+  defp await_status(task_id, status) do
+    eventually(
+      fn ->
+        task = Repo.get!(Task, task_id)
+        task.status == status && task
+      end,
+      timeout: 5_000,
+      message: "task #{task_id} to be #{status}"
+    )
   end
 
   defp assistant_texts(conv) do
@@ -122,8 +124,9 @@ defmodule SuperPi.FailoverTest do
     on_exit(fn -> Application.delete_env(:super_pi, :resume_pending_turns) end)
 
     {conv, task} = interrupted(Atom.to_string(node()))
-    start(conv)
-    Process.sleep(300)
+    pid = start(conv)
+    # Recovery runs before the machine accepts its first call, so :idle means it had its chance.
+    SuperPi.Testing.Wait.await_state(pid, :idle)
 
     assert Repo.get!(Task, task.id).status == "pending"
     assert assistant_texts(conv) == []

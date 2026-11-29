@@ -16,7 +16,6 @@ defmodule SuperPi.ReviewDefectsTest do
   alias SuperPi.MCP.Manager
   alias SuperPi.Plugins.{Handoff, Subagent}
   alias SuperPi.RPC.Server, as: RPC
-  alias SuperPi.TestSupport.Faults
 
   @script Path.expand("../support/fake_mcp_server.exs", __DIR__)
 
@@ -137,7 +136,7 @@ defmodule SuperPi.ReviewDefectsTest do
       put_env(:mcp_harness_task_timeout_ms, 300)
 
       put_env(:mcp_harness_task_opts,
-        llm_responder: fn _p, _c -> Process.sleep(3_000) && {:ok, Faults.text_msg("late")} end
+        llm_responder: fn _p, _c -> SuperPi.Testing.Wait.hang() end
       )
 
       SuperPi.Tools.ensure_catalog_ets!()
@@ -205,12 +204,17 @@ defmodule SuperPi.ReviewDefectsTest do
       assert DynamicSupervisor.which_children(SuperPi.MCPClientSupervisor) == []
 
       survivors =
-        Enum.reduce_while(1..20, nil, fn _, _ ->
-          case System.cmd("pgrep", ["-f", marker]) do
-            {_, 0} -> Process.sleep(100) && {:cont, :alive}
-            _ -> {:halt, :gone}
-          end
-        end)
+        try do
+          SuperPi.Testing.Wait.eventually(
+            fn -> match?({_, 1}, System.cmd("pgrep", ["-f", marker])) end,
+            interval: 100,
+            timeout: 2_000
+          )
+
+          :gone
+        rescue
+          ExUnit.AssertionError -> :alive
+        end
 
       assert survivors == :gone, "the stuck server's OS process is still running"
     end
@@ -294,7 +298,7 @@ defmodule SuperPi.ReviewDefectsTest do
       put_env(:subagent_timeout_ms, 300)
 
       put_env(:subagent_machine_opts,
-        llm_responder: fn _p, _c -> Process.sleep(3_000) && {:ok, Faults.text_msg("late")} end
+        llm_responder: fn _p, _c -> SuperPi.Testing.Wait.hang() end
       )
 
       parent = Storage.create_conversation!(agent: %{"model" => "m"})
@@ -407,13 +411,16 @@ defmodule SuperPi.ReviewDefectsTest do
       conv = Storage.create_conversation!()
       Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv.id}")
 
+      test_pid = self()
+
       responder =
         spawn(fn ->
           SuperPi.UI.Broker.register_responder(conv.id)
-          Process.sleep(:infinity)
+          send(test_pid, :responder_registered)
+          SuperPi.Testing.Wait.hang()
         end)
 
-      Process.sleep(50)
+      assert_receive :responder_registered, 5_000
 
       task =
         Task.async(fn ->
@@ -571,8 +578,7 @@ defmodule SuperPi.ReviewDefectsTest do
 
       responder = fn _p, _c ->
         send(parent, :in_turn)
-        Process.sleep(5_000)
-        {:ok, Faults.text_msg("late")}
+        SuperPi.Testing.Wait.hang()
       end
 
       {:ok, pid} =
@@ -611,7 +617,7 @@ defmodule SuperPi.ReviewDefectsTest do
       {:ok, first} = RPC.start_link(socket_path: path)
       Process.unlink(first)
       Process.exit(first, :kill)
-      Process.sleep(50)
+      SuperPi.Testing.Wait.await_down(first)
 
       {:ok, second} = RPC.start_link(socket_path: path)
       assert File.stat!(path).mode |> Bitwise.band(0o777) == 0o600

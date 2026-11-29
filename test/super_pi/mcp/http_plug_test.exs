@@ -265,7 +265,11 @@ defmodule SuperPi.MCP.HTTPPlugTest do
     test "an expired session is 404" do
       Application.put_env(:super_pi, :mcp_session_ttl_ms, 20)
       {_, session} = initialize()
-      Process.sleep(60)
+      # Sessions.count/0 prunes without counting as use, so polling does not renew the session.
+      SuperPi.Testing.Wait.eventually(fn -> Sessions.count() == 0 end,
+        message: "the session to expire"
+      )
+
       assert post(rpc(2, "ping"), with_session(session)).status == 404
     end
 
@@ -461,8 +465,10 @@ defmodule SuperPi.MCP.HTTPPlugTest do
       assert Sessions.count() == 1
 
       GenServer.stop(client)
-      Process.sleep(100)
-      assert Sessions.count() == 0
+
+      SuperPi.Testing.Wait.eventually(fn -> Sessions.count() == 0 end,
+        message: "the client's DELETE to end the session"
+      )
     end
 
     test "a bearer token in the client's headers", %{url: url} do

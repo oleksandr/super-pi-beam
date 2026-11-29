@@ -428,12 +428,11 @@ defmodule SuperPi.WorkspaceTest do
       # The reply is sent before the machine enters :idle, where the cleanup runs.
       pattern = Path.join([base, "scratch", to_string(conv.id), "task-*"])
 
-      gone? =
-        Enum.any?(1..50, fn _ ->
-          Path.wildcard(pattern) == [] or (Process.sleep(20) && false)
-        end)
-
-      assert gone?, "scratch directory still there: #{inspect(Path.wildcard(pattern))}"
+      SuperPi.Testing.Wait.eventually(
+        fn -> Path.wildcard(pattern) == [] end,
+        interval: 20,
+        message: "the scratch directory of the task to be removed"
+      )
     end
   end
 end

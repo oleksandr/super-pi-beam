@@ -30,47 +30,27 @@ defmodule SuperPi.DataCase do
   its sandbox owner commits outside the sandbox.
   """
   def await_quiet do
-    await_tasks(100)
-    await_idle(50)
+    settle(fn -> Task.Supervisor.children(SuperPi.ToolTaskSupervisor) == [] end, 2_000)
+    settle(&all_idle?/0, 1_000)
   end
 
-  defp await_tasks(0), do: :ok
-
-  defp await_tasks(tries) do
-    if Task.Supervisor.children(SuperPi.ToolTaskSupervisor) != [] do
-      Process.sleep(20)
-      await_tasks(tries - 1)
-    end
+  defp all_idle? do
+    not Enum.any?(SuperPi.Conversation.Locator.all(), fn {_id, pid} ->
+      try do
+        {state, _} = :gen_statem.call(pid, :get_state, 500)
+        state != :idle
+      catch
+        :exit, _ -> false
+      end
+    end)
   end
 
-  defp await_idle(0), do: :ok
-
-  defp await_idle(tries) do
-    busy? =
-      Enum.any?(SuperPi.Conversation.Locator.all(), fn {_id, pid} ->
-        try do
-          {state, _} = :gen_statem.call(pid, :get_state, 500)
-          state != :idle
-        catch
-          :exit, _ -> false
-        end
-      end)
-
-    if busy? do
-      Process.sleep(20)
-      await_idle(tries - 1)
-    end
-  end
-
-  defp await_no_machines(0), do: :ok
-
-  defp await_no_machines(tries) do
-    if SuperPi.Conversation.Locator.all() == [] do
-      :ok
-    else
-      Process.sleep(10)
-      await_no_machines(tries - 1)
-    end
+  # A cleanup must not fail a test that already passed, so a missed deadline is not an error.
+  defp settle(condition, timeout) do
+    SuperPi.Testing.Wait.eventually(condition, timeout: timeout, interval: 20)
+    :ok
+  rescue
+    ExUnit.AssertionError -> :ok
   end
 
   @doc """
@@ -92,7 +72,7 @@ defmodule SuperPi.DataCase do
 
   def setup_sandbox(tags) do
     stop_leaked_machines()
-    await_no_machines(200)
+    settle(fn -> SuperPi.Conversation.Locator.all() == [] end, 2_000)
 
     repo = SuperPi.Repo.active_repo()
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(repo, shared: not tags[:async])

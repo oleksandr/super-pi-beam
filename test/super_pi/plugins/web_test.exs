@@ -301,7 +301,7 @@ defmodule SuperPi.Plugins.WebTest do
                call(%{"url" => "http://localhost/"}, never())
 
       slow = fn conn ->
-        Process.sleep(3_000)
+        SuperPi.Testing.Wait.hang()
         Plug.Conn.send_resp(conn, 200, "")
       end
 

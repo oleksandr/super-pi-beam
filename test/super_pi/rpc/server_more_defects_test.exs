@@ -66,7 +66,7 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
           {:"$gen_call", _from, _req} ->
             case behavior do
               :die -> exit(:boom)
-              :hang -> Process.sleep(:infinity)
+              :hang -> SuperPi.Testing.Wait.hang()
             end
         end
       end)

@@ -131,18 +131,31 @@ defmodule SuperPi.Harness.WorkspaceMoreDefectsTest do
       result =
         HooksJson.run_hook_command(%{"command" => pattern, "timeout" => 1}, payload(), tdir)
 
-      Process.sleep(100)
       assert result == {:error, :hook_timeout}
       %{tdir: tdir, pattern: pattern}
     end
 
     test "the child process does not survive the timeout", %{pattern: pattern} do
-      {out, _} = System.cmd("pgrep", ["-f", pattern])
-      assert String.trim(out) == "", "orphaned hook process(es): #{out}"
+      # The kill reaches the OS process a moment after the call returns.
+      survivors = fn ->
+        {out, _} = System.cmd("pgrep", ["-f", pattern])
+        String.trim(out)
+      end
+
+      try do
+        SuperPi.Testing.Wait.eventually(fn -> survivors.() == "" end, timeout: 2_000)
+      rescue
+        ExUnit.AssertionError -> :ok
+      end
+
+      assert survivors.() == "", "orphaned hook process(es): #{survivors.()}"
     end
 
     test "the stdin temp file is removed after the timeout", %{tdir: tdir} do
-      assert Path.wildcard(Path.join(tdir, "hook_in_*.json")) == []
+      SuperPi.Testing.Wait.eventually(
+        fn -> Path.wildcard(Path.join(tdir, "hook_in_*.json")) == [] end,
+        message: "the stdin temp file to be removed"
+      )
     end
   end
 
@@ -191,7 +204,7 @@ defmodule SuperPi.Harness.WorkspaceMoreDefectsTest do
         end
 
       Process.exit(pid, :kill)
-      Process.sleep(150)
+      SuperPi.Testing.Wait.await_down(pid)
       assert {:ok, _} = result, "run did not end: #{inspect(result)}"
     end
 
@@ -204,7 +217,7 @@ defmodule SuperPi.Harness.WorkspaceMoreDefectsTest do
         end
 
       Process.exit(pid, :kill)
-      Process.sleep(150)
+      SuperPi.Testing.Wait.await_down(pid)
 
       payloads =
         log
@@ -518,7 +531,7 @@ defmodule SuperPi.Harness.WorkspaceMoreDefectsTest do
 
       first = Brain.sync_transcript!(conv.id, app_data_dir: app)
       first_body = File.read!(first.full_path)
-      Process.sleep(5)
+      SuperPi.Testing.Wait.advance_clock()
       second = Brain.sync_transcript!(conv.id, app_data_dir: app)
 
       assert File.read!(second.full_path) == first_body,

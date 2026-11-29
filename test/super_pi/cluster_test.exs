@@ -86,18 +86,8 @@ defmodule SuperPi.ClusterTest do
     end
   end
 
-  defp wait_until(fun, timeout, what) do
-    deadline = System.monotonic_time(:millisecond) + timeout
-
-    Stream.repeatedly(fn ->
-      cond do
-        fun.() -> :ok
-        System.monotonic_time(:millisecond) > deadline -> flunk("timed out waiting for #{what}")
-        true -> Process.sleep(100) && nil
-      end
-    end)
-    |> Enum.find(&(&1 == :ok))
-  end
+  defp wait_until(fun, timeout, what),
+    do: SuperPi.Testing.Wait.eventually(fun, timeout: timeout, interval: 100, message: what)
 
   test "the nodes see each other, and Horde has all three as members", %{peers: peers} do
     for peer <- peers do
@@ -233,11 +223,15 @@ defmodule SuperPi.ClusterTest do
 
     # The machine starts on `host` again. The task belongs to live node `other`: it is not reset or resumed.
     ensure_on(a, id, host.node)
-    Process.sleep(700)
 
-    after_start = call(a, Support, :get_task, [task.id])
-    assert after_start.status == "running"
-    assert after_start.attempt == 0
+    SuperPi.Testing.Wait.stays(
+      fn ->
+        after_start = call(a, Support, :get_task, [task.id])
+        after_start.status == "running" and after_start.attempt == 0
+      end,
+      window: 700,
+      message: "the task of the live node to stay running with attempt 0"
+    )
   end
 
   test "recovery resets and resumes a task that this node ran before", %{

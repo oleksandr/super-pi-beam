@@ -2,6 +2,8 @@ defmodule SuperPi.MCP.StreamableHTTPTest do
   @moduledoc "Client over Streamable HTTP (and the HTTP+SSE fallback) against `FakeHTTPMCP`."
   use SuperPi.DataCase, async: false
 
+  import SuperPi.Testing.Wait, only: [eventually: 1]
+
   alias SuperPi.Durable.{Doc, Storage}
   alias SuperPi.MCP.{Client, Manager}
   alias SuperPi.MCP.Transport.StreamableHTTP
@@ -363,14 +365,6 @@ defmodule SuperPi.MCP.StreamableHTTPTest do
                SuperPi.Plugins.TranscriptLogger.mcp_list(global_config_dir: dir)
 
       assert [%{status: :started, tools: 4}] = Manager.ensure_started(global_config_dir: dir)
-    end
-  end
-
-  defp eventually(fun, tries \\ 50) do
-    cond do
-      fun.() -> true
-      tries == 0 -> false
-      true -> Process.sleep(50) && eventually(fun, tries - 1)
     end
   end
 

@@ -44,7 +44,7 @@ defmodule SuperPi.RPCTransportsTest do
       {:ok, dead} = Server.start_link(socket_path: path)
       Process.unlink(dead)
       Process.exit(dead, :kill)
-      Process.sleep(50)
+      SuperPi.Testing.Wait.await_down(dead)
       assert File.exists?(path)
 
       {:ok, server} = Server.start_link(socket_path: path)

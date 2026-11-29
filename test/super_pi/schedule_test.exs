@@ -5,6 +5,8 @@ defmodule SuperPi.ScheduleTest do
   """
   use SuperPi.DataCase, async: false
 
+  import SuperPi.Testing.Wait, only: [eventually: 1]
+
   @moduletag :capture_log
 
   alias SuperPi.Durable.{Doc, Storage, TaskEngine}
@@ -75,20 +77,6 @@ defmodule SuperPi.ScheduleTest do
 
   defp all_run_tasks,
     do: Repo.all(from(t in TaskSchema, where: t.kind == "pi.generation", order_by: t.id))
-
-  defp eventually(fun, tries \\ 400) do
-    cond do
-      fun.() ->
-        :ok
-
-      tries == 0 ->
-        flunk("condition never held")
-
-      true ->
-        Process.sleep(10)
-        eventually(fun, tries - 1)
-    end
-  end
 
   defp fail_task!(conv_id, schedule, error \\ "boom") do
     {:ok, task} =
