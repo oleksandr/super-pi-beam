@@ -11,7 +11,7 @@ defmodule SuperPi.GitInspection do
     %{
       "name" => "git_inspect",
       "description" =>
-        "Inspect Git status, log or diff without edits or shell execution. Use in Plan for code review. Command-prefix approvals apply (git status, git log, git diff); request_command_approval can approve all three together. Only read-only flags are supported; external diff/textconv helpers, filter drivers and pagers are disabled. Words before `--` must be revisions that exist (a, a..b, a...b, rev:path); pass file paths after `--`, relative to the repository.",
+        "Inspect Git status, log or diff without edits or shell execution. Use in Plan for code review. Approvals use the git_inspect namespace (request_command_approval with namespace=git_inspect). They apply only to this tool and never approve bash. Only read-only flags are supported; external diff/textconv helpers, filter drivers and pagers are disabled. Words before `--` must be revisions that exist (a, a..b, a...b, rev:path); pass file paths after `--`, relative to the repository.",
       "effects" => ["read"],
       "parameters" => %{
         "type" => "object",

@@ -7,15 +7,76 @@ defmodule SuperPi.CommandRules do
     Path.join(agent["appDataDir"] || Discovery.default_app_data_dir(), "command-rules.json")
   end
 
-  def validate(prefixes) when is_list(prefixes) and length(prefixes) in 1..20 do
-    if Enum.all?(prefixes, &valid_prefix?/1),
-      do: {:ok, Enum.uniq(prefixes)},
-      else:
-        {:error,
-         "Use command prefixes as lists of literal words, for example [\"git\", \"diff\"]."}
+  @namespaces ~w(bash git_inspect)
+  @git_operations ~w(status log diff)
+
+  # Options that write files or run helpers. A bash prefix such as `git diff` must not
+  # approve them. Git also accepts unambiguous abbreviations of long options.
+  @refused_long ~w(--output --ext-diff --exec)
+
+  @doc "Approval namespaces. Each tool checks only its own."
+  @spec namespaces() :: [String.t()]
+  def namespaces, do: @namespaces
+
+  @doc """
+  Builds a stored rule. A bash rule keeps the legacy bare word list, so files and
+  settings written before namespaces existed read as bash rules.
+  """
+  @spec rule(String.t(), [String.t()]) :: [String.t()] | map()
+  def rule("bash", prefix), do: prefix
+
+  def rule(namespace, prefix) when namespace in @namespaces,
+    do: %{"namespace" => namespace, "prefix" => prefix}
+
+  @doc "Words of every stored rule that belongs to `namespace`."
+  @spec prefixes(term(), String.t()) :: [[String.t()]]
+  def prefixes(rules, namespace) when is_list(rules) do
+    for rule <- rules, {^namespace, words} <- [normalize(rule)], do: words
   end
 
-  def validate(_), do: {:error, "Supply between 1 and 20 command prefixes."}
+  def prefixes(_, _), do: []
+
+  defp normalize(words) when is_list(words), do: {"bash", words}
+
+  defp normalize(%{"namespace" => ns, "prefix" => words})
+       when ns in @namespaces and is_list(words),
+       do: {ns, words}
+
+  defp normalize(_), do: :error
+
+  defp valid_rule?(rule) do
+    case normalize(rule) do
+      {ns, words} -> valid_prefix?(words) and valid_for?(ns, words)
+      :error -> false
+    end
+  end
+
+  defp valid_for?("git_inspect", ["git", operation | _]), do: operation in @git_operations
+  defp valid_for?("git_inspect", _), do: false
+  defp valid_for?(_, _), do: true
+
+  def validate(prefixes, namespace \\ "bash")
+
+  def validate(prefixes, namespace)
+      when is_list(prefixes) and length(prefixes) in 1..20 and namespace in @namespaces do
+    cond do
+      not Enum.all?(prefixes, &valid_prefix?/1) ->
+        {:error,
+         "Use command prefixes as lists of literal words, for example [\"git\", \"diff\"]."}
+
+      not Enum.all?(prefixes, &valid_for?(namespace, &1)) ->
+        {:error,
+         "git_inspect prefixes must start with [\"git\", \"status\"], [\"git\", \"log\"] or [\"git\", \"diff\"]."}
+
+      true ->
+        {:ok, Enum.uniq(prefixes)}
+    end
+  end
+
+  def validate(_, namespace) when namespace not in @namespaces,
+    do: {:error, "Namespace must be one of: #{Enum.join(@namespaces, ", ")}."}
+
+  def validate(_, _), do: {:error, "Supply between 1 and 20 command prefixes."}
 
   defp valid_prefix?(words) when is_list(words) and length(words) in 1..20 do
     Enum.all?(words, fn word ->
@@ -129,8 +190,8 @@ defmodule SuperPi.CommandRules do
       case commands(command) do
         {:ok, segments} ->
           Enum.all?(segments, fn argv ->
-            matches_argv?(argv, prefixes) or
-              Enum.any?(legacy_prefixes, &List.starts_with?(argv, &1))
+            matches_argv?(argv, prefixes, "bash") or
+              Enum.any?(legacy_prefixes, &prefix_match?("bash", argv, &1))
           end)
 
         :error ->
@@ -149,10 +210,42 @@ defmodule SuperPi.CommandRules do
 
   defp legacy_pattern(_), do: []
 
-  def matches_argv?(words, prefixes) when is_list(words) and is_list(prefixes),
-    do: Enum.any?(prefixes, &(valid_prefix?(&1) and List.starts_with?(words, &1)))
+  @doc """
+  Checks `words` against the rules of one namespace. Rules of the other namespace never match.
+  In `bash`, a prefix does not cover a trailing write or helper option (`--output`,
+  `--ext-diff`, `-c`, `--exec`) unless the rule itself names that word.
+  """
+  def matches_argv?(words, rules, namespace \\ "bash")
 
-  def matches_argv?(_, _), do: false
+  def matches_argv?(words, rules, namespace)
+      when is_list(words) and is_list(rules) and namespace in @namespaces,
+      do:
+        rules
+        |> prefixes(namespace)
+        |> Enum.any?(&(valid_prefix?(&1) and prefix_match?(namespace, words, &1)))
+
+  def matches_argv?(_, _, _), do: false
+
+  defp prefix_match?("bash", words, prefix) do
+    List.starts_with?(words, prefix) and
+      not Enum.any?(Enum.drop(words, length(prefix)), &(refused_option?(&1) and &1 not in prefix))
+  end
+
+  # `git_inspect` validates its own arguments, so a prefix match is enough.
+  defp prefix_match?(_namespace, words, prefix), do: List.starts_with?(words, prefix)
+
+  defp refused_option?("-c" <> _), do: true
+
+  defp refused_option?("--" <> _ = word) do
+    name = word |> String.split("=", parts: 2) |> hd()
+
+    Enum.any?(@refused_long, fn long ->
+      String.starts_with?(name, long) or
+        (byte_size(name) >= 3 and String.starts_with?(long, name))
+    end)
+  end
+
+  defp refused_option?(_), do: false
 
   def load(agent) do
     case read(path(agent)) do
@@ -161,8 +254,9 @@ defmodule SuperPi.CommandRules do
     end
   end
 
-  def save(agent, prefixes) do
-    with {:ok, prefixes} <- validate(prefixes) do
+  def save(agent, prefixes, namespace \\ "bash") do
+    with {:ok, prefixes} <- validate(prefixes, namespace) do
+      prefixes = Enum.map(prefixes, &rule(namespace, &1))
       file = path(agent)
       lock = file <> ".lock"
 
@@ -209,7 +303,7 @@ defmodule SuperPi.CommandRules do
 
   defp decode(data) do
     with {:ok, %{"version" => 1, "allow" => rules}} when is_list(rules) <- Jason.decode(data),
-         true <- Enum.all?(rules, &valid_prefix?/1) do
+         true <- Enum.all?(rules, &valid_rule?/1) do
       {:ok, rules}
     else
       _ -> {:error, "Invalid command-rules.json; existing rules were not changed."}

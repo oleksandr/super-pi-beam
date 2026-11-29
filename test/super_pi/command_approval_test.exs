@@ -181,6 +181,7 @@ defmodule SuperPi.CommandApprovalTest do
     agent: agent
   } do
     :ok = CommandRules.save(agent, @prefixes)
+    :ok = CommandRules.save(agent, @prefixes, "git_inspect")
     settings = Permissions.load_effective_settings(agent)
     {:ok, ask} = Workflow.select(agent, "ask")
     {:ok, plan} = Workflow.select(agent, "plan")
@@ -218,6 +219,119 @@ defmodule SuperPi.CommandApprovalTest do
                plan,
                settings
              )
+  end
+
+  describe "approval namespaces" do
+    test "a git_inspect approval does not approve bash", %{agent: agent} do
+      :ok = CommandRules.save(agent, [["git", "diff"]], "git_inspect")
+      settings = Permissions.load_effective_settings(agent)
+
+      assert :allow =
+               Permissions.evaluate("git_inspect", %{"operation" => "diff"}, agent, settings)
+
+      for command <- [
+            "git diff",
+            "git diff --output=/tmp/x",
+            "git -c diff.external=x diff --ext-diff"
+          ] do
+        refute :allow == Permissions.evaluate("bash", %{"command" => command}, agent, settings),
+               command
+      end
+    end
+
+    test "a bash approval does not approve git_inspect", %{agent: agent} do
+      :ok = CommandRules.save(agent, [["git", "diff"]])
+      settings = Permissions.load_effective_settings(agent)
+
+      assert :allow =
+               Permissions.evaluate("bash", %{"command" => "git diff --stat"}, agent, settings)
+
+      refute :allow ==
+               Permissions.evaluate("git_inspect", %{"operation" => "diff"}, agent, settings)
+    end
+
+    test "legacy command-rules.json entries stay bash rules", %{agent: agent} do
+      File.write!(
+        CommandRules.path(agent),
+        Jason.encode!(%{"version" => 1, "allow" => [["git", "diff"]]})
+      )
+
+      settings = Permissions.load_effective_settings(agent)
+
+      assert :allow =
+               Permissions.evaluate("bash", %{"command" => "git diff --stat"}, agent, settings)
+
+      refute :allow ==
+               Permissions.evaluate("git_inspect", %{"operation" => "diff"}, agent, settings)
+
+      # Saving a namespaced rule keeps the legacy entry as a bash rule.
+      :ok = CommandRules.save(agent, [["git", "log"]], "git_inspect")
+      settings = Permissions.load_effective_settings(agent)
+
+      assert :allow =
+               Permissions.evaluate("bash", %{"command" => "git diff"}, agent, settings)
+
+      assert :allow =
+               Permissions.evaluate("git_inspect", %{"operation" => "log"}, agent, settings)
+
+      refute :allow ==
+               Permissions.evaluate("bash", %{"command" => "git log"}, agent, settings)
+    end
+
+    test "a bash prefix refuses write and helper options unless the rule names them" do
+      rules = [["git", "diff"], ["git", "log", "--output=/tmp/ok"]]
+
+      for command <- [
+            "git diff --output=/tmp/x",
+            "git diff --output /tmp/x",
+            "git diff --ext-diff",
+            "git diff --ext",
+            "git diff -c diff.external=x",
+            "git diff --stat -cfoo",
+            "git diff --exec=x",
+            "git diff --stat && git diff --output=x"
+          ] do
+        refute CommandRules.matches?(command, rules), command
+      end
+
+      assert CommandRules.matches?("git diff --stat --cached", rules)
+      assert CommandRules.matches?("git log --output=/tmp/ok", rules)
+      refute CommandRules.matches?("git log --output=/tmp/other", rules)
+    end
+
+    test "a request stores rules under the requested namespace", %{agent: agent} do
+      conv = Storage.create_conversation!(agent: agent)
+      subscribe(conv)
+
+      request = Map.put(@request, "namespace", "git_inspect")
+      task = Task.async(fn -> CommandApproval.request(request, %{conversation_id: conv.id}) end)
+      ev = answer("allow_once")
+      assert ev["arguments"]["namespace"] == "git_inspect"
+      assert %{"output" => "Approved for this conversation:" <> _} = Task.await(task)
+
+      stored =
+        Doc.snapshot("conversation", conv.id, "pi.agent")["settingsOverride"]["permissions"][
+          "commandPrefixes"
+        ]
+
+      assert Enum.all?(stored, &match?(%{"namespace" => "git_inspect"}, &1))
+
+      # The responder is registered, so `before_tool` would turn a prompt into :allow.
+      stored_agent = Doc.snapshot("conversation", conv.id, "pi.agent")
+      settings = Permissions.load_effective_settings(stored_agent)
+
+      assert :allow =
+               Permissions.evaluate("git_inspect", %{"operation" => "log"}, agent, settings)
+
+      assert {:prompt, _, _} =
+               Permissions.evaluate("bash", %{"command" => "git log -n 2"}, agent, settings)
+
+      bad = Map.put(@request, "namespace", "zsh")
+      assert %{"is_error" => true} = CommandApproval.request(bad, %{conversation_id: conv.id})
+
+      bad = %{request | "prefixes" => [["make", "test"]]}
+      assert %{"is_error" => true} = CommandApproval.request(bad, %{conversation_id: conv.id})
+    end
   end
 
   test "prefix rules cannot approve unlisted commands, expansions or redirections" do

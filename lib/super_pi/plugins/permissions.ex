@@ -404,7 +404,11 @@ defmodule SuperPi.Plugins.Permissions do
 
   defp approved_command?(args, settings, policy) do
     if policy[:argv] do
-      CommandRules.matches_argv?(policy.argv, permission_list(settings, "commandPrefixes")) or
+      CommandRules.matches_argv?(
+        policy.argv,
+        permission_list(settings, "commandPrefixes"),
+        "git_inspect"
+      ) or
         command_allowed?(command_string(args), permission_list(settings, "allow"))
     else
       CommandRules.matches?(

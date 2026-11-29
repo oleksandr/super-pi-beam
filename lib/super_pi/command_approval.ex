@@ -10,7 +10,7 @@ defmodule SuperPi.CommandApproval do
     %{
       "name" => "request_command_approval",
       "description" =>
-        "Ask the user to approve command prefixes for this conversation or future sessions. Use when the user asks to allow/pre-approve commands. Available in Ask, Plan and Build. Only the user's permission-dialog response grants approval. This tool does not execute commands or override workflow restrictions.",
+        "Ask the user to approve command prefixes for this conversation or future sessions. Use when the user asks to allow/pre-approve commands. Available in Ask, Plan and Build. Approvals are namespaced: bash (default) approves shell commands, git_inspect approves only the sandboxed git_inspect tool and never approves bash. Only the user's permission-dialog response grants approval. This tool does not execute commands or override workflow restrictions.",
       "effects" => ["state_write"],
       "parameters" => %{
         "type" => "object",
@@ -20,6 +20,12 @@ defmodule SuperPi.CommandApproval do
             "items" => %{"type" => "array", "items" => %{"type" => "string"}},
             "description" =>
               "Literal argument prefixes, e.g. [[\"git\", \"log\"], [\"git\", \"status\"], [\"git\", \"diff\"]]. Propose the narrowest useful prefix."
+          },
+          "namespace" => %{
+            "type" => "string",
+            "enum" => CommandRules.namespaces(),
+            "description" =>
+              "Which tool the prefixes approve. Default \"bash\". Use \"git_inspect\" for [\"git\", \"status\"|\"log\"|\"diff\"] prefixes of git_inspect."
           },
           "reason" => %{"type" => "string", "description" => "Why these commands are needed"}
         },
@@ -32,7 +38,9 @@ defmodule SuperPi.CommandApproval do
     agent = Doc.snapshot("conversation", id, "pi.agent") || %{}
     settings = Permissions.load_effective_settings(agent)
 
-    with {:ok, prefixes} <- CommandRules.validate(args["prefixes"]),
+    namespace = args["namespace"] || "bash"
+
+    with {:ok, prefixes} <- CommandRules.validate(args["prefixes"], namespace),
          :ok <- validate_reason(args["reason"]),
          :ok <- enabled(settings),
          true <- PermissionPrompt.available?(id, settings) do
@@ -41,9 +49,9 @@ defmodule SuperPi.CommandApproval do
 
       fields = %{
         "tool_name" => "request_command_approval",
-        "arguments" => %{"prefixes" => prefixes},
+        "arguments" => %{"prefixes" => prefixes, "namespace" => namespace},
         "reason" =>
-          "Approve prefixes: #{names}. #{args["reason"]}\nSave for future sessions writes #{CommandRules.path(agent)} and applies to all projects using this Super-Pi data directory. Workflow limits and deny rules still apply. No command will run now.",
+          "Approve #{namespace} prefixes: #{names}. #{args["reason"]}\nSave for future sessions writes #{CommandRules.path(agent)} and applies to all projects using this Super-Pi data directory. Workflow limits and deny rules still apply. No command will run now.",
         "risk" => "high",
         "options" =>
           Enum.filter(
@@ -70,8 +78,10 @@ defmodule SuperPi.CommandApproval do
           override = current["settingsOverride"] || %{}
           perms = override["permissions"] || %{}
 
+          rules = Enum.map(prefixes, &CommandRules.rule(namespace, &1))
+
           perms =
-            Map.update(perms, "commandPrefixes", prefixes, &Enum.uniq(List.wrap(&1) ++ prefixes))
+            Map.update(perms, "commandPrefixes", rules, &Enum.uniq(List.wrap(&1) ++ rules))
 
           Storage.configure_agent!(id, %{
             "settingsOverride" => Map.put(override, "permissions", perms)
@@ -80,7 +90,7 @@ defmodule SuperPi.CommandApproval do
           success("Approved for this conversation: #{names}.")
 
         :allow_always when persistent? ->
-          case CommandRules.save(agent, prefixes) do
+          case CommandRules.save(agent, prefixes, namespace) do
             :ok ->
               success(
                 "Saved command prefixes for future sessions: #{names}. Rules: #{CommandRules.path(agent)}"
