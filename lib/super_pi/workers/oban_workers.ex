@@ -2,10 +2,22 @@ defmodule SuperPi.Workers.GenerationWakeWorker do
   @moduledoc """
   Oban worker in `:generation_retry` queue that wakes sleeping `GenerationTask` records
   when their rate-limit backoff deadline (`sleep_until`) expires (`REQ-OBAN-01`).
+
+  The wake sets the task to `pending`. The worker then makes sure that a machine runs for the
+  conversation and tells it to resume (`Machine.resume_pending/1`). Without that, a turn whose
+  machine died while it slept would stay pending until an unrelated request started a machine.
+  A machine that still sleeps on the same task resumes by itself, and ignores the message.
+
+  A job that finds the task already `pending` only repeats the machine start. That is the retry
+  after a start that failed once.
   """
   use Oban.Worker, queue: :generation_retry, max_attempts: 5
 
-  alias SuperPi.Durable.TaskEngine
+  require Logger
+
+  alias SuperPi.Conversation.{Locator, Machine}
+  alias SuperPi.Durable.{Doc, TaskEngine}
+  alias SuperPi.Harness
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"task_id" => task_id} = args}) do
@@ -16,6 +28,9 @@ defmodule SuperPi.Workers.GenerationWakeWorker do
       is_nil(task) ->
         :ok
 
+      task.status == "pending" ->
+        resume_machine(task)
+
       task.status != "sleeping" ->
         :ok
 
@@ -25,11 +40,42 @@ defmodule SuperPi.Workers.GenerationWakeWorker do
 
       true ->
         case TaskEngine.wake_sleeping_task(task_id) do
-          {:ok, _task} -> :ok
+          {:ok, task} -> resume_machine(task)
           {:error, :not_sleeping} -> :ok
           {:error, reason} -> {:error, reason}
         end
     end
+  end
+
+  # The machine starts with the extensions of the harness that the conversation names, as a
+  # remote caller would get them. A running machine keeps its own.
+  defp resume_machine(task) do
+    case Locator.ensure_started(task.conversation_id,
+           extensions: extensions(task.conversation_id)
+         ) do
+      {:ok, pid} ->
+        Machine.resume_pending(pid)
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "[GenerationWakeWorker] no machine for conversation #{task.conversation_id}: #{inspect(reason)}"
+        )
+
+        {:error, reason}
+    end
+  end
+
+  defp extensions(conversation_id) do
+    agent = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
+
+    harness =
+      case Harness.fetch(agent["harness"] || Harness.default().id()) do
+        {:ok, mod} -> mod
+        _ -> Harness.default()
+      end
+
+    Harness.remote_extensions(harness)
   end
 end
 

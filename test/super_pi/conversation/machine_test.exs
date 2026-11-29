@@ -619,7 +619,6 @@ defmodule SuperPi.Conversation.MachineTest do
   end
 
   describe "R6: a sleeping turn" do
-    @tag :known_bug
     test "R6: a turn that was sleeping in backoff is resumed when its wake job runs" do
       conv = Storage.create_conversation!(agent: %{"model" => "m"})
 
@@ -672,6 +671,148 @@ defmodule SuperPi.Conversation.MachineTest do
              "R6: the wake worker made the task #{Repo.get!(TaskSchema, task.id).status}, but " <>
                "no machine resumed it (resume_or_idle/1 looks only at waiting and pending tasks " <>
                "at start, and the worker sends no message)"
+    end
+
+    # Call 1 runs the ledger tool, call 2 is rate limited for 60 s, later calls answer. The first
+    # machine runs under the virtual clock (it is started from the test process), so the backoff
+    # ends when the test advances the clock.
+    defp backoff_scenario do
+      {:ok, _clock} = SuperPi.Testing.Clock.start(utc: ~U[2026-03-08 06:00:00.000000Z])
+      Process.flag(:trap_exit, true)
+
+      ledger = SuperPi.Testing.LedgerTool.new()
+      conv = Storage.create_conversation!(agent: %{"model" => "m"})
+      calls = :counters.new(1, [])
+
+      responder = fn payload, _ctx ->
+        :counters.add(calls, 1, 1)
+
+        case :counters.get(calls, 1) do
+          1 ->
+            {:ok,
+             Faults.tool_call_msg("call_1", SuperPi.Testing.LedgerTool.tool_name(), %{
+               "key" => "k"
+             })}
+
+          2 ->
+            {:retry_after, 60_000}
+
+          _ ->
+            assert Enum.any?(payload.messages, &(&1["role"] == "tool"))
+            {:ok, Faults.text_msg("woken")}
+        end
+      end
+
+      opts = [
+        conversation_id: conv.id,
+        extensions: [SuperPi.Testing.LedgerTool.extension(ledger)],
+        llm_responder: responder
+      ]
+
+      {:ok, first} = Machine.start_link(opts)
+
+      Elixir.Task.start(fn ->
+        try_call(fn -> Machine.submit(first, "go", timeout: 10_000) end)
+      end)
+
+      [task] = wait_for_generation(conv.id)
+
+      eventually(fn -> Repo.get!(TaskSchema, task.id).status == "sleeping" end,
+        message: "the turn to sleep in backoff"
+      )
+
+      Process.exit(first, :kill)
+      SuperPi.Testing.Wait.await_down(first)
+
+      %{conv: conv, task: task, ledger: ledger, calls: calls, opts: opts}
+    end
+
+    defp wait_for_generation(conv_id) do
+      eventually(fn -> generation_tasks(conv_id) != [] and generation_tasks(conv_id) end,
+        message: "the generation task"
+      )
+    end
+
+    defp assert_turn_completed_once(%{conv: conv, task: task, ledger: ledger, calls: calls}) do
+      eventually(fn -> Repo.get!(TaskSchema, task.id).status == "completed" end,
+        message: "the resumed turn to complete"
+      )
+
+      # Call 1 (tool), call 2 (rate limited), call 3 (answer). A resume that replayed the turn from
+      # the start would call the tool again.
+      assert :counters.get(calls, 1) == 3
+      SuperPi.Testing.LedgerAssertions.assert_applied_once(ledger, "k")
+
+      texts =
+        Repo.all(
+          from(e in Entry,
+            where: e.conversation_id == ^conv.id and e.kind == "pi.message",
+            order_by: [asc: e.seq]
+          )
+        )
+        |> Enum.map(& &1.data)
+        |> Enum.filter(&(&1["role"] == "assistant"))
+        |> Enum.flat_map(& &1["content"])
+        |> Enum.flat_map(&List.wrap(&1["text"]))
+
+      assert texts == ["woken"]
+    end
+
+    test "R6: a machine killed in backoff leaves the turn asleep until the wake time, then the wake job resumes it" do
+      s = backoff_scenario()
+      sleeping = Repo.get!(TaskSchema, s.task.id)
+      assert sleeping.status == "sleeping"
+      assert sleeping.state["llm_retries"] == 1
+
+      {:ok, second} = Machine.start_link(s.opts)
+      await_state(second, :idle)
+
+      # The wake time is ahead on the virtual clock: a new machine leaves the task to its job.
+      assert Repo.get!(TaskSchema, s.task.id).status == "sleeping"
+
+      SuperPi.Testing.Clock.advance(60_000)
+
+      assert :ok =
+               SuperPi.Workers.GenerationWakeWorker.perform(%Oban.Job{
+                 args: %{
+                   "task_id" => s.task.id,
+                   "wake_at" => DateTime.to_iso8601(sleeping.sleep_until)
+                 }
+               })
+
+      assert_turn_completed_once(s)
+    end
+
+    test "R6: a machine that starts after the wake time resumes the sleeping turn without its job" do
+      s = backoff_scenario()
+
+      SuperPi.Testing.Clock.advance(60_000)
+      {:ok, _second} = Machine.start_link(s.opts)
+
+      assert_turn_completed_once(s)
+    end
+
+    test "R6: a wake job without a running machine starts one" do
+      s = backoff_scenario()
+      sleeping = Repo.get!(TaskSchema, s.task.id)
+      assert Locator.whereis(s.conv.id) == nil
+
+      # The job runs on a node where no machine of the conversation exists. The worker starts the
+      # machine under the supervisor, where it reads the real clock and the stored wake time.
+      SuperPi.Testing.Clock.advance(60_000)
+
+      SuperPi.Testing.RuntimeOverrides.install!(llm_responder: s.opts[:llm_responder])
+
+      assert :ok =
+               SuperPi.Workers.GenerationWakeWorker.perform(%Oban.Job{
+                 args: %{
+                   "task_id" => s.task.id,
+                   "wake_at" => DateTime.to_iso8601(sleeping.sleep_until)
+                 }
+               })
+
+      assert is_pid(Locator.whereis(s.conv.id))
+      assert_turn_completed_once(s)
     end
   end
 

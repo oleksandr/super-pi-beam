@@ -230,12 +230,19 @@ defmodule SuperPi.Conversation.Machine do
   #
   # A turn parked on its children (`waiting`) is parked again. One that the children woke while no
   # machine ran (`pending`, phase `awaiting_children`) goes on with their results.
+  #
+  # A turn that sleeps in a provider backoff (`sleeping`) is left to its wake job while the wake
+  # time is ahead. When the time has passed (on `SuperPi.Clock`), the job did not run yet or it ran
+  # without a machine, so the turn resumes now. The task keeps its retry count ("llm_retries").
   defp resume_or_idle(%__MODULE__{} = data) do
     resume? = Application.get_env(:super_pi, :resume_pending_turns, true)
     parked = if resume?, do: TaskEngine.next_waiting_generation(data.conversation_id)
 
     pending =
-      if resume? and is_nil(parked), do: TaskEngine.next_pending_generation(data.conversation_id)
+      if resume? and is_nil(parked) do
+        TaskEngine.next_pending_generation(data.conversation_id) ||
+          TaskEngine.next_due_sleeping_generation(data.conversation_id, Clock.utc_now())
+      end
 
     with %{id: _} = task <- parked || pending,
          {:ok, task} <-
