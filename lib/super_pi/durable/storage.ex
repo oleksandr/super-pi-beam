@@ -275,14 +275,22 @@ defmodule SuperPi.Durable.Storage do
 
   @doc """
   Updates the conversation's `pi.agent` rewindable document (`Conversation.configure()`).
+
+  `changes` is a map of keys to set (a `nil` value deletes the key), or a function that takes the
+  current document and returns such a map. The function runs inside the transaction on the
+  document just read from the database, so a concurrent update cannot be lost. It writes nothing
+  when the result equals the current document.
   """
-  def configure_agent!(conversation_id, changes) when is_map(changes) do
+  def configure_agent!(conversation_id, changes)
+      when is_map(changes) or is_function(changes, 1) do
     before = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
 
     updated =
       commit(fn seq ->
         # Read the database, not the cache: another node may have written the document.
         current = Doc.snapshot_for_update("conversation", conversation_id, "pi.agent") || %{}
+        computed? = is_function(changes, 1)
+        changes = if computed?, do: changes.(current), else: changes
 
         updated =
           Enum.reduce(changes, current, fn
@@ -291,8 +299,12 @@ defmodule SuperPi.Durable.Storage do
           end)
           |> SuperPi.ExecutionMode.enforce_policy()
 
-        {:ok, val} = Doc.put_doc("conversation", conversation_id, "pi.agent", updated, seq)
-        val
+        if computed? and updated == current do
+          current
+        else
+          {:ok, val} = Doc.put_doc("conversation", conversation_id, "pi.agent", updated, seq)
+          val
+        end
       end)
 
     # `mode_changed` tells a watcher that the permission mode moved (a client switched it, or a

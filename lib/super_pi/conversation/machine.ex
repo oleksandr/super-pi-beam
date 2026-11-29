@@ -296,9 +296,12 @@ defmodule SuperPi.Conversation.Machine do
     # MCP servers start here, not in `init/1`: `init` runs inside the supervisor's start call, and
     # a slow server would block every other machine start. The first request still waits for it.
     try do
-      agent = Doc.snapshot("conversation", data.conversation_id, "pi.agent") || %{}
-      configured = Extension.configure_agent(data.extensions, agent)
-      if configured != agent, do: Storage.configure_agent!(data.conversation_id, configured)
+      # Configure the document read inside the transaction. A copy read earlier can be stale, and
+      # writing it back would undo a `configure_agent!` made in between.
+      Storage.configure_agent!(
+        data.conversation_id,
+        &Extension.configure_agent(data.extensions, &1)
+      )
 
       data = maybe_start_mcp(data)
       _reconciled = TaskEngine.reconcile_on_open!(data.conversation_id)
