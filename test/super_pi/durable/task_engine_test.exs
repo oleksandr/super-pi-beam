@@ -324,8 +324,13 @@ defmodule SuperPi.Durable.TaskEngineTest do
       {:ok, running} = TaskEngine.start_task(task.id)
 
       assert is_binary(running.lease)
-      assert running.lease_expires_ms >= before_ms + SuperPi.Durable.Lease.ttl_ms()
-      assert running.lease_expires_ms <= Repo.db_now_ms() + SuperPi.Durable.Lease.ttl_ms()
+      # SQLite derives the time from `julianday`, a float, so two readings can differ by a
+      # millisecond in either direction.
+      skew_ms = 5
+      assert running.lease_expires_ms >= before_ms + SuperPi.Durable.Lease.ttl_ms() - skew_ms
+
+      assert running.lease_expires_ms <=
+               Repo.db_now_ms() + SuperPi.Durable.Lease.ttl_ms() + skew_ms
 
       {:ok, _} = TaskEngine.transition_task(task.id, "pending")
       {:ok, again} = TaskEngine.start_task(task.id)
