@@ -150,4 +150,74 @@ defmodule SuperPi.FailoverTest do
     assert {:ok, _} = Machine.submit(pid, "and now this", timeout: 10_000)
     assert assistant_texts(conv) == ["resumed answer", "resumed answer"]
   end
+
+  describe "fencing" do
+    alias SuperPi.Testing.LedgerTool
+    alias SuperPi.Testing.Membership, as: FakeMembership
+
+    # A turn whose first machine parks in the tool, then is partitioned away: the other side no
+    # longer sees its node, resets its task and starts the task again. The first machine is alive
+    # and does not know. Once it goes on, its writes must not land.
+    @tag :known_bug
+    test "R1: a fenced machine cannot append or complete after its task was reset" do
+      FakeMembership.install!([:other@host])
+      ledger = LedgerTool.new()
+      conv = Storage.create_conversation!(agent: %{"model" => "m"})
+
+      responder = fn payload, _ctx ->
+        if Enum.any?(payload.messages, &(&1["role"] == "tool")),
+          do: {:ok, Faults.text_msg("answer of the fenced machine")},
+          else: {:ok, Faults.tool_call_msg("call_1", "ledger_apply", %{"key" => "r1"})}
+      end
+
+      {:ok, first} =
+        Locator.ensure_started(
+          conv.id,
+          [
+            extensions: [LedgerTool.extension(ledger, block: {:before_effect, self()})],
+            llm_responder: responder
+          ],
+          restart: :temporary,
+          supervision: :local
+        )
+
+      submit =
+        Elixir.Task.async(fn ->
+          try do
+            Machine.submit(first, "go", timeout: 10_000)
+          catch
+            :exit, reason -> {:exit, reason}
+          end
+        end)
+
+      assert_receive {:ledger_blocked, :before_effect, "r1", tool_pid}, 5_000
+
+      # The first machine runs on "other@host", which the second side cannot see.
+      [task] = Repo.all(from(t in Task, where: t.conversation_id == ^conv.id))
+      Repo.update_all(from(t in Task, where: t.id == ^task.id), set: [owner_node: "other@host"])
+      FakeMembership.set_nodes([])
+
+      assert [%{status: "pending", attempt: 1}] = TaskEngine.reconcile_on_open!(conv.id)
+      assert {:ok, %{status: "running", attempt: 1}} = TaskEngine.start_task(task.id)
+
+      send(tool_pid, :release)
+      Elixir.Task.await(submit, 10_000)
+
+      eventually(
+        fn -> not Process.alive?(first) or match?({:idle, _}, Machine.get_state(first)) end,
+        message: "the first machine to finish its turn"
+      )
+
+      after_task = Repo.get!(Task, task.id)
+
+      assert after_task.status == "running" and after_task.attempt == 1,
+             "R1: the fenced machine completed a task that attempt 1 owns " <>
+               "(status #{after_task.status}, attempt #{after_task.attempt}); " <>
+               "TaskEngine.complete_task/2 and checkpoint_task/3 check no owner or attempt"
+
+      refute "answer of the fenced machine" in assistant_texts(conv),
+             "R1: the fenced machine appended an assistant entry to the shared history; " <>
+               "Storage.append_entry!/4 checks no owner or attempt"
+    end
+  end
 end

@@ -236,6 +236,26 @@ defmodule SuperPi.Durable.TaskEngineTest do
       assert reset.attempt == 1
     end
 
+    # The owner is visible, yet its machine is gone or hung (a stuck BEAM, a lost process). The
+    # check is membership only: no lease or heartbeat, so the task stays running for ever.
+    @tag :known_bug
+    test "R23.5: a task of a visible node that made no progress for an hour is taken over" do
+      {:ok, _clock} = SuperPi.Testing.Clock.start(utc: DateTime.utc_now())
+      {conv, task} = running_task_owned_by("hung@host")
+      FakeMembership.set_nodes([:hung@host])
+
+      SuperPi.Testing.Clock.advance(3_600_000)
+
+      reconciled = TaskEngine.reconcile_on_open!(conv.id)
+
+      assert Enum.map(reconciled, & &1.id) == [task.id],
+             "R23.5: a running task of a visible but silent owner is never reset " <>
+               "(no lease or heartbeat on tasks); reconcile_on_open!/1 reset #{length(reconciled)} " <>
+               "task(s), the task is still #{Repo.get!(TaskSchema, task.id).status}"
+
+      assert Repo.get!(TaskSchema, task.id).status == "pending"
+    end
+
     test "a task owned by this node is reset even when it is the only member" do
       {conv, task} = running_task_owned_by(Atom.to_string(node()))
       FakeMembership.set_nodes([node()])

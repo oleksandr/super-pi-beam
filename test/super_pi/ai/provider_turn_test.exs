@@ -115,4 +115,64 @@ defmodule SuperPi.AI.ProviderTurnTest do
 
     assert length(FakeLLM.requests(fake)) == 2
   end
+
+  describe "R7: retry policy of the machine" do
+    alias SuperPi.Testing.{Clock, Wait}
+
+    setup do
+      Process.flag(:trap_exit, true)
+      :ok
+    end
+
+    @tag :known_bug
+    test "R7: the backoff grows between consecutive rate limits", %{fake: fake} do
+      FakeLLMCase.point!(fake, :anthropic)
+      FakeLLM.script(fake, [[{:status, 429, body: "{}"}], [{:status, 429, body: "{}"}]])
+
+      {pid, conv} = run_turn("claude-sonnet-5-5", [])
+      Wait.subscribe(conv.id)
+      submit = Task.async(fn -> Machine.safe_submit(pid, "hi", timeout: 30_000) end)
+
+      first = Wait.await_event({:conversation, conv.id, "stream_reset"}, timeout: 5_000)
+      second = Wait.await_event({:conversation, conv.id, "stream_reset"}, timeout: 10_000)
+
+      Machine.cancel(pid)
+      Task.shutdown(submit, :brutal_kill)
+
+      assert second["retry_in_ms"] > first["retry_in_ms"],
+             "R7: the backoff is a fixed #{first["retry_in_ms"]} ms, then " <>
+               "#{second["retry_in_ms"]} ms, without exponential growth"
+    end
+
+    @tag :known_bug
+    test "R7: a stream that never stops trickling ends the turn at a deadline", %{fake: fake} do
+      {:ok, _clock} = Clock.start()
+      FakeLLMCase.point!(fake, :anthropic)
+
+      # One chunk a minute for 40 virtual minutes. Each gap is far below the idle timeout of a read.
+      minute = [{:text, "tick "}, {:delay, 60_000}]
+      FakeLLM.script(fake, [List.flatten(List.duplicate(minute, 40)) ++ [{:text, "end"}]])
+
+      {pid, _conv} = run_turn("claude-sonnet-5-5", [])
+      submit = Task.async(fn -> Machine.safe_submit(pid, "hi", timeout: 60_000) end)
+
+      minutes =
+        Enum.reduce_while(1..40, 0, fn n, _acc ->
+          receive do
+            {:fake_llm, :delay, 60_000} ->
+              Clock.advance(60_000)
+              {:cont, n}
+          after
+            1_000 -> {:halt, n - 1}
+          end
+        end)
+
+      result = Task.await(submit, 30_000)
+
+      assert match?({:error, _}, result),
+             "R7: a stream that sent a chunk every minute for #{minutes} virtual minutes was " <>
+               "never cut: the only bound is the idle receive_timeout of each read, so the " <>
+               "machine stayed in :streaming_llm until the model ended (got #{inspect(result, limit: 3)})"
+    end
+  end
 end

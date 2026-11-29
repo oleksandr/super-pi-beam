@@ -486,6 +486,88 @@ defmodule SuperPi.PluginsTest do
     end
   end
 
+  describe "R4: shell hooks run inside the machine process" do
+    alias SuperPi.Conversation.Machine
+    alias SuperPi.Testing.CommandRunner, as: FakeRunner
+    alias SuperPi.TestSupport.Faults
+
+    setup do
+      FakeRunner.install!()
+      Process.flag(:trap_exit, true)
+      on_exit(fn -> FakeRunner.release() end)
+      :ok
+    end
+
+    # Starts a machine with `plugin` and submits `text` in a task. The fake runner parks the first
+    # command of the plugin, so the machine is inside that hook until the test releases it.
+    defp park_in_hook(plugin, blocked_argv, text, responder) do
+      FakeRunner.script(blocked_argv, :block)
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [plugin],
+          llm_responder: responder,
+          tool_executor: &Faults.plain_tool_executor/3
+        )
+
+      submit = Task.async(fn -> Machine.safe_submit(pid, text, timeout: 20_000) end)
+      assert_receive {:command_blocked, ^blocked_argv}, 5_000
+      {pid, submit}
+    end
+
+    defp text_responder, do: fn _payload, _ctx -> {:ok, Faults.text_msg("done")} end
+
+    for {hook, plugin, argv, text} <- [
+          {:before_tool, GitCheckpoint, ["git", "stash", "create"], "go"},
+          {:on_input, InlineBash, ["sh", "-c", "wait"], "run !{wait}"},
+          {:after_run, AutoCommit, ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], "go"}
+        ] do
+      @tag :known_bug
+      test "R4: get_state is served while a #{hook} hook runs a command" do
+        responder =
+          if unquote(hook) == :before_tool,
+            do: Faults.tool_then_text_responder("bash", %{}, "done"),
+            else: text_responder()
+
+        {pid, submit} = park_in_hook(unquote(plugin), unquote(argv), unquote(text), responder)
+
+        probe = Task.async(fn -> Machine.get_state(pid) end)
+        reply = Task.yield(probe, 1_000)
+        Task.shutdown(probe, :brutal_kill)
+
+        FakeRunner.release()
+        Task.await(submit, 10_000)
+
+        assert match?({:ok, {_state, _data}}, reply),
+               "R4: #{unquote(hook)} of #{inspect(unquote(plugin))} runs its command inside the " <>
+                 "machine process, so get_state did not answer within 1 s"
+      end
+    end
+
+    @tag :known_bug
+    test "R4: cancel ends a turn that waits in a before_tool command" do
+      {pid, submit} =
+        park_in_hook(
+          GitCheckpoint,
+          ["git", "stash", "create"],
+          "go",
+          Faults.tool_then_text_responder("bash", %{}, "done")
+        )
+
+      Machine.cancel(pid)
+      reply = Task.yield(submit, 1_000)
+
+      FakeRunner.release()
+      Task.shutdown(submit, :brutal_kill)
+
+      assert reply == {:ok, {:error, :cancelled}},
+             "R4: the machine handles cancel only after the before_tool hook returns, so the " <>
+               "submit caller did not get {:error, :cancelled} within 1 s (got #{inspect(reply)})"
+    end
+  end
+
   describe "Declarative Showcase Harnesses" do
     test "SuperPi.Harness.Code resolves all composed plugins with options" do
       exts = SuperPi.Harness.Code.extensions()

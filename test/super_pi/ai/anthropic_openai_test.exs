@@ -1016,6 +1016,52 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
   end
 
+  describe "R7: provider retries are narrow" do
+    for status <- [500, 502, 503, 504] do
+      @tag :known_bug
+      test "R7: HTTP #{status} is retried like a 429" do
+        serve(:anthropic, [http(unquote(status), "upstream down")])
+        result = Anthropic.generate(payload(), [])
+
+        assert match?({:retry_after, _}, result),
+               "R7: HTTP.stream/6 retries only 429, 529 and truncated streams, so a transient " <>
+                 "#{unquote(status)} fails the turn (got #{inspect(result)})"
+      end
+    end
+
+    @tag :known_bug
+    test "R7: a refused connection is retried" do
+      fake = serve(:anthropic, [[{:text, "never reached"}]])
+
+      # A port that nothing listens on: the connect fails before any HTTP exchange.
+      {:ok, listener} = :gen_tcp.listen(0, [])
+      {:ok, port} = :inet.port(listener)
+      :gen_tcp.close(listener)
+      Application.put_env(:super_pi, :anthropic_base_url, "http://127.0.0.1:#{port}")
+
+      result = Anthropic.generate(payload(), [])
+      assert FakeLLM.requests(fake) == []
+
+      assert match?({:retry_after, _}, result),
+             "R7: a transport error ends the turn instead of a retry (got #{inspect(result)})"
+    end
+
+    @tag :known_bug
+    test "R7: the backoff of a rate limit without retry-after has jitter" do
+      serve(:anthropic, List.duplicate(http(429, "{}"), 12))
+
+      delays =
+        for _ <- 1..12 do
+          {:retry_after, ms} = Anthropic.generate(payload(), [])
+          ms
+        end
+
+      assert length(Enum.uniq(delays)) > 1,
+             "R7: every backoff is the fixed 2 s without jitter, so retries of many " <>
+               "conversations meet again at the same moment (delays: #{inspect(Enum.uniq(delays))})"
+    end
+  end
+
   describe "tool schemas" do
     test "every built-in tool has a valid object schema, with the argument names the tools read" do
       for tool <- ~w(read write edit bash grep find ls tool_search) do
