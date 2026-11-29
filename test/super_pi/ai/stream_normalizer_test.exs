@@ -269,6 +269,46 @@ defmodule SuperPi.AI.StreamNormalizerTest do
     events ++ flush
   end
 
+  defp tool_argument_chunks(size) do
+    json = Jason.encode!(%{"content" => String.duplicate("a", size)})
+    whole = div(byte_size(json), 50) * 50
+    deltas = for <<piece::binary-size(50) <- binary_part(json, 0, whole)>>, do: piece
+    rest = binary_part(json, whole, byte_size(json) - whole)
+
+    start_ev =
+      sse(%{
+        "type" => "content_block_start",
+        "index" => 0,
+        "content_block" => %{"type" => "tool_use", "id" => "t", "name" => "write"}
+      })
+
+    [start_ev] ++
+      Enum.map(deltas ++ [rest], fn d ->
+        sse(%{
+          "type" => "content_block_delta",
+          "index" => 0,
+          "delta" => %{"type" => "input_json_delta", "partial_json" => d}
+        })
+      end)
+  end
+
+  # Counts events instead of collecting them, so the helper adds no cost of its own that grows
+  # with the stream.
+  defp feed_counting(chunks) do
+    {count, st} =
+      Enum.reduce(chunks, {0, StreamNormalizer.new(:anthropic, "m")}, fn chunk, {n, st} ->
+        {evs, st2} = StreamNormalizer.feed_chunk(st, chunk)
+        {n + length(evs), st2}
+      end)
+
+    {flush, _} = StreamNormalizer.flush(st)
+    count + length(flush)
+  end
+
+  defp best_of(runs, fun) do
+    1..runs |> Enum.map(fn _ -> elem(:timer.tc(fun), 0) end) |> Enum.min()
+  end
+
   defp done(events),
     do:
       Enum.find_value(events, fn
@@ -505,35 +545,26 @@ defmodule SuperPi.AI.StreamNormalizerTest do
   end
 
   describe "partial tool arguments" do
-    test "a 100KB argument fed in 50-byte deltas is processed in linear-ish time" do
-      value = String.duplicate("a", 100_000)
-      json = Jason.encode!(%{"content" => value})
+    # Every delta re-decodes the whole buffer to build `partial_args`, so the cost of a stream is
+    # quadratic in its size: doubling the argument multiplies the time by about 3.5 to 4. Linear
+    # work per delta would give about 2 (the ratio of the second run to the first). A quadratic
+    # repair inside one call would give about 8. The test compares two sizes instead of reading
+    # the clock against a fixed limit, because the absolute time depends on the machine.
+    test "doubling a streamed tool argument does not push the cost past the quadratic bound" do
+      small = tool_argument_chunks(50_000)
+      large = tool_argument_chunks(100_000)
 
-      deltas =
-        for <<piece::binary-size(50) <- binary_part(json, 0, div(byte_size(json), 50) * 50)>>,
-          do: piece
+      small_micros = best_of(3, fn -> feed_counting(small) end)
+      large_micros = best_of(3, fn -> feed_counting(large) end)
+      ratio = large_micros / max(small_micros, 1)
 
-      rest = binary_part(json, div(byte_size(json), 50) * 50, rem(byte_size(json), 50))
+      assert ratio < 6.0,
+             "doubling the argument took #{Float.round(ratio, 2)} times as long " <>
+               "(#{div(small_micros, 1000)} ms -> #{div(large_micros, 1000)} ms); " <>
+               "per-delta work grew faster than the size of the buffer"
 
-      start_ev =
-        sse(%{
-          "type" => "content_block_start",
-          "index" => 0,
-          "content_block" => %{"type" => "tool_use", "id" => "t", "name" => "write"}
-        })
-
-      chunks =
-        [start_ev] ++
-          Enum.map(deltas ++ [rest], fn d ->
-            sse(%{
-              "type" => "content_block_delta",
-              "index" => 0,
-              "delta" => %{"type" => "input_json_delta", "partial_json" => d}
-            })
-          end)
-
-      {micros, _} = :timer.tc(fn -> run(:anthropic, chunks) end)
-      assert micros < 1_000_000, "took #{div(micros, 1000)} ms for 2000 deltas (quadratic repair)"
+      # Sanity bound only. It catches a hang, not a slowdown.
+      assert large_micros < 10_000_000
     end
 
     test "a truncated \\u escape keeps the already-streamed arguments" do

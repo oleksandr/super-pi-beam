@@ -17,7 +17,7 @@ defmodule SuperPi.MixProject do
       ],
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
-      test_coverage: [summary: [threshold: 82]],
+      test_coverage: [summary: [threshold: 87]],
       deps: deps(),
       dialyzer: dialyzer(),
       description:
