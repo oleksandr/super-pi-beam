@@ -14,6 +14,8 @@ defmodule SuperPi.Plugins.InlineBash do
   use SuperPi.Extension
   require Logger
 
+  alias SuperPi.CommandRunner
+
   @default_max_output_bytes 8_192
   @default_command_timeout_ms 15_000
 
@@ -85,55 +87,22 @@ defmodule SuperPi.Plugins.InlineBash do
     Logger.debug("[InlineBash] Expanding: #{cmd} in #{ws}")
 
     try do
-      port =
-        Port.open(
-          {:spawn_executable, System.find_executable("sh")},
-          [:binary, :exit_status, :stderr_to_stdout, args: ["-c", cmd], cd: ws]
-        )
-
-      {:os_pid, sh_pid} = Port.info(port, :os_pid)
-      deadline = System.monotonic_time(:millisecond) + timeout_ms
-
-      case collect_port_output(port, sh_pid, deadline, "") do
-        {:ok, out, 0} ->
+      case CommandRunner.run(["sh", "-c", cmd], cd: ws, timeout: timeout_ms) do
+        {:ok, %{exit: 0, out: out}} ->
           truncate_output(String.trim(out), max_bytes)
 
-        {:ok, err, exit_code} ->
+        {:ok, %{exit: exit_code, out: err}} ->
           "[Command '#{cmd}' failed with code #{exit_code}: #{truncate_output(String.trim(err), max_bytes)}]"
 
-        :timeout ->
+        {:error, :timeout} ->
           "[Command '#{cmd}' timed out after #{timeout_ms}ms]"
+
+        {:error, reason} ->
+          "[Command '#{cmd}' error: #{inspect(reason)}]"
       end
     rescue
       e ->
         "[Command '#{cmd}' error: #{Exception.message(e)}]"
-    end
-  end
-
-  defp collect_port_output(port, sh_pid, deadline, acc) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
-    receive do
-      {^port, {:data, data}} ->
-        collect_port_output(port, sh_pid, deadline, acc <> data)
-
-      {^port, {:exit_status, status}} ->
-        {:ok, acc, status}
-    after
-      remaining ->
-        kill_os_process(sh_pid, port)
-        :timeout
-    end
-  end
-
-  defp kill_os_process(sh_pid, port) do
-    System.cmd("pkill", ["-KILL", "-P", to_string(sh_pid)], stderr_to_stdout: true)
-    System.cmd("kill", ["-KILL", to_string(sh_pid)], stderr_to_stdout: true)
-
-    try do
-      Port.close(port)
-    rescue
-      _ -> :ok
     end
   end
 

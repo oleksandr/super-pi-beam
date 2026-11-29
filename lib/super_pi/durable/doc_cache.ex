@@ -20,7 +20,7 @@ defmodule SuperPi.Durable.DocCache do
   def broadcast([]), do: :ok
 
   def broadcast(keys) when is_list(keys) do
-    if Node.list() != [] do
+    if SuperPi.Membership.nodes() != [] do
       Phoenix.PubSub.broadcast_from(
         SuperPi.PubSub,
         self(),

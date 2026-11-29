@@ -26,6 +26,7 @@ defmodule SuperPi.Plugins.Hooks do
 
   @max_stop_continues 3
 
+  alias SuperPi.CommandRunner
   alias SuperPi.Discovery
   alias SuperPi.Durable.Doc
   alias SuperPi.UI.PermissionPrompt
@@ -404,8 +405,9 @@ defmodule SuperPi.Plugins.Hooks do
 
   # Runs `cmd` with the payload as stdin of the whole script (not just its last
   # command). The temp file is private (0600), its path travels in the
-  # environment so spaces in TMPDIR are safe, and on timeout the whole process
-  # tree is killed and the file removed.
+  # environment so spaces in TMPDIR are safe, and the file is removed afterwards.
+  # On timeout the runner kills the whole process tree. Stderr is not merged into
+  # stdout, because stdout must stay valid JSON.
   defp run_with_stdin_file(cmd, json_in, working_dir, timeout_ms) do
     tmp_in = Path.join(System.tmp_dir!(), "hook_in_#{System.unique_integer([:positive])}.json")
     File.touch!(tmp_in)
@@ -413,66 +415,33 @@ defmodule SuperPi.Plugins.Hooks do
     File.write!(tmp_in, json_in)
 
     try do
-      sh = System.find_executable("sh") || "/bin/sh"
+      result =
+        CommandRunner.run(["sh", "-c", "exec 0< \"$SUPER_PI_HOOK_IN\"\n" <> cmd],
+          cd: working_dir,
+          env: [{"SUPER_PI_HOOK_IN", tmp_in}],
+          timeout: timeout_ms,
+          stderr: :inherit
+        )
 
-      port =
-        Port.open({:spawn_executable, sh}, [
-          :binary,
-          :exit_status,
-          :hide,
-          {:cd, working_dir},
-          {:env, [{~c"SUPER_PI_HOOK_IN", String.to_charlist(tmp_in)}]},
-          {:args, ["-c", "exec 0< \"$SUPER_PI_HOOK_IN\"\n" <> cmd]}
-        ])
+      case result do
+        {:ok, %{exit: 0, out: out}} ->
+          case Jason.decode(String.trim(out)) do
+            {:ok, map} when is_map(map) -> {:ok, map}
+            _ -> {:ok, %{}}
+          end
 
-      os_pid =
-        case Port.info(port, :os_pid) do
-          {:os_pid, pid} -> pid
-          _ -> nil
-        end
+        {:ok, %{exit: code}} ->
+          {:error, {:exit_code, code}}
 
-      collect_hook_output(port, os_pid, "", System.monotonic_time(:millisecond) + timeout_ms)
+        {:error, :timeout} ->
+          {:error, :hook_timeout}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     after
       File.rm(tmp_in)
     end
-  end
-
-  defp collect_hook_output(port, os_pid, acc, deadline) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
-    receive do
-      {^port, {:data, data}} ->
-        collect_hook_output(port, os_pid, acc <> data, deadline)
-
-      {^port, {:exit_status, 0}} ->
-        case Jason.decode(String.trim(acc)) do
-          {:ok, map} when is_map(map) -> {:ok, map}
-          _ -> {:ok, %{}}
-        end
-
-      {^port, {:exit_status, code}} ->
-        {:error, {:exit_code, code}}
-    after
-      remaining ->
-        kill_process_tree(os_pid)
-
-        try do
-          Port.close(port)
-        rescue
-          _ -> :ok
-        end
-
-        {:error, :hook_timeout}
-    end
-  end
-
-  defp kill_process_tree(nil), do: :ok
-
-  defp kill_process_tree(os_pid) do
-    pid = Integer.to_string(os_pid)
-    System.cmd("pkill", ["-KILL", "-P", pid], stderr_to_stdout: true)
-    System.cmd("kill", ["-KILL", pid], stderr_to_stdout: true)
-    :ok
   end
 
   defp resolve_hooks_files(agent_cfg) do

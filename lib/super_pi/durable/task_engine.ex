@@ -501,7 +501,7 @@ defmodule SuperPi.Durable.TaskEngine do
   defp owned_by_other_live_node?(%TaskSchema{owner_node: nil}), do: false
 
   defp owned_by_other_live_node?(%TaskSchema{owner_node: owner}) do
-    owner != Atom.to_string(node()) and owner in Enum.map(Node.list(), &Atom.to_string/1)
+    owner != Atom.to_string(node()) and SuperPi.Membership.alive?(owner)
   end
 
   @doc """
