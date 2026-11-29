@@ -992,10 +992,16 @@ A cluster is several BEAM nodes, joined with `libcluster`, that share one Postgr
 | `SUPER_PI_CLUSTER_POLL_MS` | Polling interval for `dnspoll` and `kubernetes_dns` (default 5000). |
 | `RELEASE_NODE`, `RELEASE_COOKIE` | Node name and cookie of a release. Every node needs the same cookie. |
 
+Task lease (all backends, set in `config :super_pi`):
+
+| Key | Meaning |
+|---|---|
+| `:task_lease_ms` | Length of a task lease in milliseconds (default `30_000`). The owner heartbeats every third of it. A longer lease delays the takeover from a hung but visible owner. A shorter one risks a takeover while a machine is blocked in a slow hook (the machine heartbeats from its own process). |
+
 What the cluster guarantees:
 
 - **One machine per conversation.** The machine is registered in `Horde.Registry`, so a request on any node reaches it. `GET /cluster` and `SuperPi.Cluster.status/0` show members and machines per node.
-- **Failover.** When the node of a machine stops, `Horde.DynamicSupervisor` starts the machine on another node. It starts in `:recovering`, finds the task that was running and resumes it. A task row records its owner node, so a second node does not reset a turn that is still running.
+- **Failover.** When the node of a machine stops, `Horde.DynamicSupervisor` starts the machine on another node. It starts in `:recovering`, finds the task that was running and resumes it. A running task has a lease: a random token and an expiry on database time. The machine that owns the task extends the lease every third of its length, so a second node does not reset a turn that is still running. A node that is not visible, or whose lease ran out (a hung owner that is still visible), loses its task at the next recovery. Recovery clears the token. The old machine then fails its next task write or entry append, emits `[:super_pi, :task, :fenced]` and exits with reason `:fenced`. The history keeps no entry of the old machine after the takeover.
 - **Coherent documents.** After a commit, every node discards cached copies with an older seq.
 - **Questions across nodes.** A client on any node can answer a question that a machine on another node asks.
 - **Drain.** On SIGTERM a node stops taking turns and finishes the running ones (see *Rolling deploys* in `deploy/README.md`).

@@ -10,6 +10,10 @@ defmodule SuperPi.Durable.TaskEngine do
     exceed `restart_limit` (default `5`).
   - Bottom-up subtree abort (`abort_task!/1`): marks the target task and its foreground-owned
     children `abort_requested: true`, settling children before completing the parent's abort.
+  - Leases (`SuperPi.Durable.Lease`): `start_task/2` gives the task a token and an expiry on
+    database time. A process that starts a task with `hold: true` is fenced when another node
+    takes the task over: its next write on that task, or its next entry append, exits the process
+    with reason `:fenced`. `heartbeat/1` extends the lease.
   - A parent in `waiting` that a settled child wakes (`pending`) is announced to its conversation's
     machine, on any node, once the transaction has committed (`{:task_woken, task_id}`). A machine
     that is gone finds the woken task when it next opens.
@@ -18,9 +22,12 @@ defmodule SuperPi.Durable.TaskEngine do
   import Ecto.Query
   alias Ecto.Multi
   alias SuperPi.Repo
-  alias SuperPi.Durable.Storage
+  alias SuperPi.Durable.{Lease, Storage}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.Workers.GenerationWakeWorker
+
+  # Clears the lease of a task that reconciliation changes, so the old owner is fenced.
+  @unleased %{lease: nil, lease_expires_ms: nil}
 
   @doc """
   Creates a new durable task in `"pending"` status.
@@ -80,13 +87,69 @@ defmodule SuperPi.Durable.TaskEngine do
   Atomically transitions a task to `"running"`. The task row is locked for the
   read and the write, so two workers cannot both claim it: the loser gets
   `{:error, :already_running}`.
+
+  The claim gives the task a new lease token and an expiry (`SuperPi.Durable.Lease`). With
+  `hold: true` the calling process keeps the token: its later writes on the task, and its entry
+  appends in the conversation, fail when another node has taken the task over, and the process
+  exits with reason `:fenced`. A process that already holds the task's lease must still match it
+  to claim the task again.
   """
-  def start_task(task_id) do
-    locked(task_id, fn
-      %TaskSchema{status: "running"}, _seq -> Repo.active_repo().rollback(:already_running)
-      task, seq -> transition!(task, "running", %{owner_node: Atom.to_string(node())}, seq)
-    end)
+  @spec start_task(integer(), keyword()) :: {:ok, TaskSchema.t()} | {:error, term()}
+  def start_task(task_id, opts \\ []) do
+    token = Lease.new_token()
+
+    result =
+      locked(task_id, fn
+        %TaskSchema{status: "running"}, _seq ->
+          Repo.active_repo().rollback(:already_running)
+
+        task, seq ->
+          transition!(
+            task,
+            "running",
+            %{
+              owner_node: Atom.to_string(node()),
+              lease: token,
+              lease_expires_ms: Repo.db_now_ms() + Lease.ttl_ms()
+            },
+            seq
+          )
+      end)
+
+    with {:ok, task} <- result, true <- Keyword.get(opts, :hold, false) do
+      Lease.hold(task.conversation_id, task.id, token)
+    end
+
+    result
   end
+
+  @doc """
+  Extends the lease of `task_id` to the lease length from now on database time. Does nothing for
+  a process that holds no lease on the task. When the task was taken over (the token no longer
+  matches), the process exits with reason `:fenced`.
+  """
+  @spec heartbeat(integer()) :: :ok
+  def heartbeat(task_id) do
+    case Lease.held(task_id) do
+      nil ->
+        :ok
+
+      token ->
+        expires = Repo.db_now_ms() + Lease.ttl_ms()
+
+        case Repo.update_all(
+               from(t in TaskSchema, where: t.id == ^task_id and t.lease == ^token),
+               set: [lease_expires_ms: expires]
+             ) do
+          {0, _} -> Lease.fenced!(task_id, :heartbeat)
+          {_, _} -> :ok
+        end
+    end
+  end
+
+  @doc "The calling process stops holding the lease of the conversation's task (the turn ended)."
+  @spec release_lease(integer()) :: :ok
+  def release_lease(conversation_id), do: Lease.release_conversation(conversation_id)
 
   @doc """
   The oldest pending `pi.generation` task of the conversation, or `nil`. A machine that starts
@@ -269,6 +332,12 @@ defmodule SuperPi.Durable.TaskEngine do
   - Otherwise transitions to `"completed"` and reconciles any parent task waiting on it.
   """
   def complete_task(task_id, result \\ %{}) when is_map(result) do
+    task_id
+    |> do_complete_task(result)
+    |> released(task_id)
+  end
+
+  defp do_complete_task(task_id, result) do
     tx(fn seq ->
       task = lock_task(task_id) || raise Ecto.NoResultsError, queryable: TaskSchema
 
@@ -316,6 +385,20 @@ defmodule SuperPi.Durable.TaskEngine do
     do: settle_task(task_id, "cancelled", result)
 
   defp settle_task(task_id, target_status, result) do
+    task_id
+    |> do_settle_task(target_status, result)
+    |> released(task_id)
+  end
+
+  # The task ended, so its holder keeps no lease on it. A failed attempt keeps it.
+  defp released({:ok, _task} = ok, task_id) do
+    Lease.release(task_id)
+    ok
+  end
+
+  defp released(other, _task_id), do: other
+
+  defp do_settle_task(task_id, target_status, result) do
     tx(fn seq ->
       task = lock_task(task_id) || raise Ecto.NoResultsError, queryable: TaskSchema
 
@@ -373,9 +456,13 @@ defmodule SuperPi.Durable.TaskEngine do
   def reconcile_on_open!(conversation_id) do
     {:ok, reconciled} =
       tx(fn seq ->
-        # A running task whose owner is another live node is not ours to reset: that node's
-        # machine is still working on it. Tasks of this node (a crashed machine), of a node that is
-        # gone, or with no recorded owner are reset.
+        # A running task whose owner is another visible node with a live lease is not ours to
+        # reset: that node's machine is still working on it. Tasks of this node (a crashed
+        # machine), of a node that is not visible, of an owner whose lease ran out, or with no
+        # recorded owner are reset. The reset clears the lease token, so a machine that is still
+        # alive on the other side of a partition is fenced at its next write.
+        now_ms = Repo.db_now_ms()
+
         running_tasks =
           Repo.all(
             from(t in TaskSchema,
@@ -383,7 +470,7 @@ defmodule SuperPi.Durable.TaskEngine do
               order_by: [asc: t.id]
             )
           )
-          |> Enum.reject(&owned_by_other_live_node?/1)
+          |> Enum.reject(&leased_by_other_visible_node?(&1, now_ms))
 
         reconciled_running =
           Enum.map(running_tasks, fn %TaskSchema{} = task ->
@@ -395,11 +482,11 @@ defmodule SuperPi.Durable.TaskEngine do
                   Fsmx.transition_changeset(
                     task,
                     "cancelled",
-                    %{
+                    Map.merge(@unleased, %{
                       attempt: next_attempt,
                       result: %{"reason" => "abandoned_on_restart"},
                       updated_seq: seq
-                    },
+                    }),
                     state_field: :status
                   )
                   |> Repo.update()
@@ -412,11 +499,11 @@ defmodule SuperPi.Durable.TaskEngine do
                   Fsmx.transition_changeset(
                     task,
                     "failed",
-                    %{
+                    Map.merge(@unleased, %{
                       attempt: next_attempt,
                       result: %{"error" => "restart_limit_exceeded", "attempts" => next_attempt},
                       updated_seq: seq
-                    },
+                    }),
                     state_field: :status
                   )
                   |> Repo.update()
@@ -429,10 +516,10 @@ defmodule SuperPi.Durable.TaskEngine do
                   Fsmx.transition_changeset(
                     task,
                     "pending",
-                    %{
+                    Map.merge(@unleased, %{
                       attempt: next_attempt,
                       updated_seq: seq
-                    },
+                    }),
                     state_field: :status
                   )
                   |> Repo.update()
@@ -463,7 +550,7 @@ defmodule SuperPi.Durable.TaskEngine do
 
           # Pending, not running: the machine that opens next resumes it and reads the children's results.
           if child_ids == [] or failed_fast? or Enum.all?(children, &TaskSchema.terminal?/1) do
-            Fsmx.transition_changeset(parent, "pending", %{updated_seq: seq},
+            Fsmx.transition_changeset(parent, "pending", Map.put(@unleased, :updated_seq, seq),
               state_field: :status
             )
             |> Repo.update!()
@@ -485,7 +572,9 @@ defmodule SuperPi.Durable.TaskEngine do
             target = if parent.abort_requested, do: "aborted", else: "completed"
 
             {:ok, t} =
-              Fsmx.transition_changeset(parent, target, %{updated_seq: seq}, state_field: :status)
+              Fsmx.transition_changeset(parent, target, Map.put(@unleased, :updated_seq, seq),
+                state_field: :status
+              )
               |> Repo.update()
 
             reconcile_parent_after_child_settled!(t, seq)
@@ -498,11 +587,16 @@ defmodule SuperPi.Durable.TaskEngine do
     reconciled
   end
 
-  defp owned_by_other_live_node?(%TaskSchema{owner_node: nil}), do: false
+  defp leased_by_other_visible_node?(%TaskSchema{owner_node: nil}, _now_ms), do: false
 
-  defp owned_by_other_live_node?(%TaskSchema{owner_node: owner}) do
-    owner != Atom.to_string(node()) and SuperPi.Membership.alive?(owner)
+  defp leased_by_other_visible_node?(%TaskSchema{owner_node: owner} = task, now_ms) do
+    owner != Atom.to_string(node()) and SuperPi.Membership.alive?(owner) and
+      lease_live?(task, now_ms)
   end
+
+  # A row from before the lease migration has no expiry: membership alone decides, as it did.
+  defp lease_live?(%TaskSchema{lease_expires_ms: nil}, _now_ms), do: true
+  defp lease_live?(%TaskSchema{lease_expires_ms: expires_ms}, now_ms), do: expires_ms > now_ms
 
   @doc """
   Performs an atomic `Fsmx` transition under a row lock (`REQ-FSM-01`, `REQ-FSM-02`).
@@ -523,7 +617,11 @@ defmodule SuperPi.Durable.TaskEngine do
     if outer?, do: Process.delete(@notices)
     result = Repo.transaction(fn -> fun.(Storage.next_seq!()) end, Storage.tx_opts())
     if outer?, do: flush_notices(result)
-    result
+
+    case result do
+      {:error, {:fenced, task_id}} when outer? -> Lease.fenced!(task_id, :task)
+      _ -> result
+    end
   end
 
   # A woken parent is announced after the commit: a machine that reacts earlier would read the
@@ -564,13 +662,28 @@ defmodule SuperPi.Durable.TaskEngine do
     end)
   end
 
-  # SQLite has no row locks; `Storage.tx_opts/0` serializes writers instead.
+  # A process that holds the lease of the task locks it only while the token matches
+  # (`WHERE id = ? AND lease = ?`). No match for an existing task means the lease was lost: the
+  # transaction rolls back with `{:fenced, task_id}` and `tx/1` fences the process.
   defp lock_task(task_id) do
-    if Storage.row_locks?() do
-      Repo.one(from(t in TaskSchema, where: t.id == ^task_id, lock: "FOR UPDATE"))
-    else
-      Repo.get(TaskSchema, task_id)
+    case Lease.held(task_id) do
+      nil ->
+        fetch_task(task_id, nil)
+
+      token ->
+        with nil <- fetch_task(task_id, token),
+             %TaskSchema{} <- Repo.get(TaskSchema, task_id) do
+          Repo.active_repo().rollback({:fenced, task_id})
+        end
     end
+  end
+
+  # SQLite has no row locks; `Storage.tx_opts/0` serializes writers instead.
+  defp fetch_task(task_id, token) do
+    query = from(t in TaskSchema, where: t.id == ^task_id)
+    query = if token, do: where(query, [t], t.lease == ^token), else: query
+    query = if Storage.row_locks?(), do: lock(query, "FOR UPDATE"), else: query
+    Repo.one(query)
   end
 
   defp transition!(task, target_status, params, seq) do

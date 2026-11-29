@@ -20,7 +20,10 @@ defmodule SuperPi.Conversation.Locator do
   never restarts it; use that for short-lived helpers such as subagent children.
 
   A netsplit can briefly allow two machines for one conversation. Horde removes one when the
-  nodes reconnect. Task rows carry the owner node, so the survivor does not reset a live task.
+  nodes reconnect. Task rows carry a lease (`SuperPi.Durable.Lease`): the machine that holds the
+  task extends it. When the other side takes the task over, it clears the lease token, and the
+  first machine exits with reason `:fenced` at its next task write or entry append. The history
+  keeps the entries of the machine that holds the lease.
   """
 
   require Logger

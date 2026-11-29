@@ -8,8 +8,11 @@ defmodule SuperPi.Durable.Storage do
   """
 
   alias SuperPi.Repo
-  alias SuperPi.Durable.{DeferredFlusher, Doc}
+  import Ecto.Query, only: [from: 2, lock: 2]
+
+  alias SuperPi.Durable.{DeferredFlusher, Doc, Lease}
   alias SuperPi.Durable.Schemas.{Conversation, Entry}
+  alias SuperPi.Durable.Schemas.Task, as: TaskSchema
 
   @root_conversation_id 1
 
@@ -245,12 +248,27 @@ defmodule SuperPi.Durable.Storage do
   @doc """
   Appends an immutable entry to `conversation_id`.
   Supports `head_entry_id: :self` (used by `pi.reset`) or an explicit integer `EntryId` (used by `pi.compaction`).
+
+  A process that holds the lease of the conversation's task (`SuperPi.Durable.Lease`) appends
+  only while the lease token matches the task row. When it does not, nothing is written and the
+  process exits with reason `:fenced`.
   """
   def append_entry!(conversation_id, kind, data, opts \\ []) when is_map(data) do
     head_opt = Keyword.get(opts, :head_entry_id)
     edits = Keyword.get(opts, :edits, [])
 
+    case do_append_entry(conversation_id, kind, data, head_opt, edits) do
+      {:error, {:fenced, task_id}} -> Lease.fenced!(task_id, :entry)
+      result -> result
+    end
+  end
+
+  defp do_append_entry(conversation_id, kind, data, head_opt, edits) do
     commit(fn seq ->
+      # After the seq, before any write: the task row lock is taken in the same order as in
+      # `TaskEngine`, and it holds until commit, so a takeover cannot slip in before the insert.
+      assert_lease!(conversation_id)
+
       entry =
         %Entry{}
         |> Entry.changeset(%{
@@ -271,6 +289,22 @@ defmodule SuperPi.Durable.Storage do
         entry
       end
     end)
+  end
+
+  defp assert_lease!(conversation_id) do
+    case Lease.current(conversation_id) do
+      nil ->
+        :ok
+
+      {task_id, token} ->
+        query =
+          from(t in TaskSchema, where: t.id == ^task_id and t.lease == ^token, select: t.id)
+
+        query = if row_locks?(), do: lock(query, "FOR UPDATE"), else: query
+
+        if is_nil(Repo.one(query)), do: Repo.active_repo().rollback({:fenced, task_id})
+        :ok
+    end
   end
 
   @doc """

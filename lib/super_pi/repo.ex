@@ -52,4 +52,27 @@ defmodule SuperPi.Repo do
     do: active_repo().update_all(queryable, updates, opts)
 
   def query!(sql, params \\ [], opts \\ []), do: active_repo().query!(sql, params, opts)
+
+  @doc """
+  The current time of the database server in Unix milliseconds. Task leases are compared on this
+  time, so nodes with different clocks agree on when a lease ends.
+
+  The expression differs per backend: PostgreSQL has `clock_timestamp()` (the time of the call,
+  not of the transaction start), SQLite has `julianday('now')`, which works on every SQLite version.
+
+  `SuperPi.Clock` differs from the real clock only in tests (the virtual clock). The difference
+  is added, so a test that advances the virtual clock also advances database time. With the
+  default clock the difference is zero.
+  """
+  @spec db_now_ms() :: integer()
+  def db_now_ms do
+    sql =
+      case active_repo() do
+        SuperPi.Repo.Postgres -> "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint"
+        _ -> "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+      end
+
+    %{rows: [[ms]]} = query!(sql)
+    ms + (SuperPi.Clock.system_ms() - SuperPi.Clock.System.system_ms())
+  end
 end

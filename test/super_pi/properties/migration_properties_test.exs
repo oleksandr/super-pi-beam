@@ -145,6 +145,143 @@ defmodule SuperPi.Properties.MigrationTest do
     end
   end
 
+  # --- The task lease migration keeps rows written before it ---
+
+  # The migration before the lease, and the lease migration itself.
+  @pre_lease 20_261_030_000_004
+  @lease 20_261_030_000_005
+  @task_statuses ~w(pending running waiting sleeping completing completed failed cancelled)
+
+  defp migrate_to(repo, version) do
+    Ecto.Migrator.run(repo, @path, :up,
+      to: version,
+      dynamic_repo: repo.get_dynamic_repo(),
+      log: false
+    )
+  end
+
+  # Rolls back every migration from the lease one on, the memories migration after it included.
+  defp migrate_down_to_lease(repo) do
+    Ecto.Migrator.run(repo, @path, :down,
+      to: @lease,
+      dynamic_repo: repo.get_dynamic_repo(),
+      log: false
+    )
+  end
+
+  defp task_columns(repo, :sqlite) do
+    {:ok, %{rows: rows}} = repo.query("SELECT name FROM pragma_table_info('tasks')")
+    List.flatten(rows)
+  end
+
+  defp task_columns(repo, :postgres) do
+    {:ok, %{rows: rows}} =
+      repo.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tasks'"
+      )
+
+    List.flatten(rows)
+  end
+
+  # Rows that exist before the lease migration survive it, with no lease, and survive its `down`.
+  defp assert_lease_migration_keeps_rows(repo, adapter, statuses) do
+    {now, ph} =
+      case adapter do
+        :sqlite -> {"'2026-01-01'", &"?#{&1}"}
+        :postgres -> {"now()", &"$#{&1}"}
+      end
+
+    migrate_to(repo, @pre_lease)
+    refute "lease" in task_columns(repo, adapter)
+
+    %{rows: [[conv_id]]} =
+      repo.query!(
+        "INSERT INTO conversations (created_seq, inserted_at, updated_at) VALUES (1, #{now}, #{now}) RETURNING id"
+      )
+
+    for status <- statuses do
+      repo.query!(
+        "INSERT INTO tasks (conversation_id, kind, status, created_seq, updated_seq, inserted_at, updated_at) " <>
+          "VALUES (#{ph.(1)}, 'pi.generation', #{ph.(2)}, 1, 1, #{now}, #{now})",
+        [conv_id, status]
+      )
+    end
+
+    rows = fn cols ->
+      %{rows: rows} = repo.query!("SELECT #{cols} FROM tasks ORDER BY id")
+      rows
+    end
+
+    migrate(repo, :up)
+    assert "lease" in task_columns(repo, adapter)
+    assert "lease_expires_ms" in task_columns(repo, adapter)
+    assert rows.("status, lease, lease_expires_ms") == Enum.map(statuses, &[&1, nil, nil])
+
+    migrate_down_to_lease(repo)
+    refute "lease" in task_columns(repo, adapter)
+    refute "lease_expires_ms" in task_columns(repo, adapter)
+    assert rows.("status") == Enum.map(statuses, &[&1])
+
+    migrate(repo, :up)
+    assert rows.("status, lease") == Enum.map(statuses, &[&1, nil])
+  end
+
+  property "the lease migration keeps every earlier task row and its down restores the old shape (SQLite)" do
+    tmp = Path.join(System.tmp_dir!(), "mig_lease_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp)
+    on_exit(fn -> File.rm_rf!(tmp) end)
+
+    check all(
+            statuses <- list_of(member_of(@task_statuses), max_length: 6),
+            max_runs: 10
+          ) do
+      db = Path.join(tmp, "l_#{System.unique_integer([:positive])}.db")
+
+      {:ok, pid} =
+        SuperPi.Repo.SQLite.start_link(
+          name: nil,
+          database: db,
+          pool_size: 1,
+          pool: DBConnection.ConnectionPool
+        )
+
+      SuperPi.Repo.SQLite.put_dynamic_repo(pid)
+
+      try do
+        assert_lease_migration_keeps_rows(SuperPi.Repo.SQLite, :sqlite, statuses)
+      after
+        SuperPi.Repo.SQLite.put_dynamic_repo(SuperPi.Repo.SQLite)
+        Supervisor.stop(pid)
+      end
+    end
+  end
+
+  @tag :postgres
+  property "the lease migration keeps every earlier task row and its down restores the old shape (PostgreSQL)" do
+    url =
+      System.get_env("SUPER_PI_MIGRATION_TEST_URL") ||
+        flunk("SUPER_PI_MIGRATION_TEST_URL is not set")
+
+    {:ok, pid} = SuperPi.Repo.Postgres.start_link(name: nil, url: url, pool_size: 2)
+    SuperPi.Repo.Postgres.put_dynamic_repo(pid)
+    repo = SuperPi.Repo.Postgres
+
+    try do
+      check all(
+              statuses <- list_of(member_of(@task_statuses), max_length: 6),
+              max_runs: 5
+            ) do
+        migrate(repo, :down)
+        assert_lease_migration_keeps_rows(repo, :postgres, statuses)
+      end
+
+      migrate(repo, :down)
+    after
+      SuperPi.Repo.Postgres.put_dynamic_repo(SuperPi.Repo.Postgres)
+      Supervisor.stop(pid)
+    end
+  end
+
   # --- The memories migration branches on the adapter ---
 
   defp with_tmp_sqlite(fun) do

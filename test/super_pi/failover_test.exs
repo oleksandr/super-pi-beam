@@ -158,7 +158,6 @@ defmodule SuperPi.FailoverTest do
     # A turn whose first machine parks in the tool, then is partitioned away: the other side no
     # longer sees its node, resets its task and starts the task again. The first machine is alive
     # and does not know. Once it goes on, its writes must not land.
-    @tag :known_bug
     test "R1: a fenced machine cannot append or complete after its task was reset" do
       FakeMembership.install!([:other@host])
       ledger = LedgerTool.new()
@@ -219,5 +218,76 @@ defmodule SuperPi.FailoverTest do
              "R1: the fenced machine appended an assistant entry to the shared history; " <>
                "Storage.append_entry!/4 checks no owner or attempt"
     end
+
+    test "the fenced machine stops with reason :fenced, emits telemetry and leaves the history alone" do
+      FakeMembership.install!([:other@host])
+      ledger = LedgerTool.new()
+      conv = Storage.create_conversation!(agent: %{"model" => "m"})
+      handler = "fenced-#{System.unique_integer([:positive])}"
+      me = self()
+
+      :telemetry.attach(
+        handler,
+        [:super_pi, :task, :fenced],
+        fn _event, measurements, meta, _ -> send(me, {:fenced, measurements, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      responder = fn payload, _ctx ->
+        if Enum.any?(payload.messages, &(&1["role"] == "tool")),
+          do: {:ok, Faults.text_msg("answer of the fenced machine")},
+          else: {:ok, Faults.tool_call_msg("call_1", "ledger_apply", %{"key" => "r1"})}
+      end
+
+      {:ok, first} =
+        Locator.ensure_started(
+          conv.id,
+          [
+            extensions: [LedgerTool.extension(ledger, block: {:before_effect, self()})],
+            llm_responder: responder
+          ],
+          restart: :temporary,
+          supervision: :local
+        )
+
+      ref = Process.monitor(first)
+
+      Elixir.Task.start(fn ->
+        try do
+          Machine.submit(first, "go", timeout: 10_000)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      assert_receive {:ledger_blocked, :before_effect, "r1", tool_pid}, 5_000
+
+      [task] = Repo.all(from(t in Task, where: t.conversation_id == ^conv.id))
+      assert task.lease != nil
+
+      Repo.update_all(from(t in Task, where: t.id == ^task.id), set: [owner_node: "other@host"])
+      FakeMembership.set_nodes([])
+
+      assert [%{status: "pending", lease: nil}] = TaskEngine.reconcile_on_open!(conv.id)
+      assert {:ok, %{status: "running", lease: new_lease}} = TaskEngine.start_task(task.id)
+      assert new_lease != task.lease
+
+      entries_at_takeover = entry_count(conv)
+
+      send(tool_pid, :release)
+
+      assert_receive {:DOWN, ^ref, :process, ^first, :fenced}, 5_000
+      assert_receive {:fenced, %{count: 1}, %{task_id: task_id, source: source}}
+      assert task_id == task.id
+      assert source in [:task, :entry]
+
+      assert entry_count(conv) == entries_at_takeover
+      assert %{status: "running", lease: ^new_lease} = Repo.get!(Task, task.id)
+    end
   end
+
+  defp entry_count(conv),
+    do: Repo.one(from(e in Entry, where: e.conversation_id == ^conv.id, select: count(e.id)))
 end

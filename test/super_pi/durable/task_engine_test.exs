@@ -222,8 +222,9 @@ defmodule SuperPi.Durable.TaskEngineTest do
       assert Repo.get!(TaskSchema, task.id).status == "running"
     end
 
-    # A partition hides a live owner, so the other side resets its task (R1, fixed by T15). This
-    # pins the current behaviour of the membership check, not a desired one.
+    # A partition hides a live owner, so the other side resets its task at once, before the lease
+    # runs out. That is safe since T15: the reset clears the lease token, and the owner is fenced
+    # at its next write (see "fencing" in failover_test.exs).
     test "after a simulated partition the owner is not visible and its task is reset" do
       {conv, task} = running_task_owned_by("other@host")
       FakeMembership.set_nodes([:other@host])
@@ -238,7 +239,6 @@ defmodule SuperPi.Durable.TaskEngineTest do
 
     # The owner is visible, yet its machine is gone or hung (a stuck BEAM, a lost process). The
     # check is membership only: no lease or heartbeat, so the task stays running for ever.
-    @tag :known_bug
     test "R23.5: a task of a visible node that made no progress for an hour is taken over" do
       {:ok, _clock} = SuperPi.Testing.Clock.start(utc: DateTime.utc_now())
       {conv, task} = running_task_owned_by("hung@host")
@@ -262,6 +262,220 @@ defmodule SuperPi.Durable.TaskEngineTest do
 
       assert [%{id: id, status: "pending"}] = TaskEngine.reconcile_on_open!(conv.id)
       assert id == task.id
+    end
+  end
+
+  describe "task leases (R1, R23.5)" do
+    alias SuperPi.Testing.Clock
+    alias SuperPi.Testing.Membership, as: FakeMembership
+
+    import Ecto.Query
+
+    setup do
+      FakeMembership.install!([:peer@host])
+      {:ok, _clock} = Clock.start(utc: DateTime.utc_now())
+      conv = Storage.create_conversation!()
+      {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation")
+      %{conv: conv, task: task}
+    end
+
+    defp set_owner(task, owner),
+      do:
+        Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [owner_node: owner])
+
+    # A process that claims the task and holds the lease, as a machine does. It runs `op` when the
+    # test sends `:go`, and reports the result, or `{:exit, reason}` when the process is fenced.
+    defp holder(task, op) do
+      me = self()
+
+      pid =
+        spawn(fn ->
+          {:ok, _} = TaskEngine.start_task(task.id, hold: true)
+          send(me, {:holding, self()})
+
+          receive do
+            :go -> :ok
+          end
+
+          result =
+            try do
+              op.()
+            catch
+              :exit, reason -> {:exit, reason}
+            end
+
+          send(me, {:result, self(), result})
+        end)
+
+      assert_receive {:holding, ^pid}, 5_000
+      pid
+    end
+
+    defp go(pid) do
+      send(pid, :go)
+      assert_receive {:result, ^pid, result}, 5_000
+      result
+    end
+
+    test "start_task sets a token and an expiry one lease length ahead on database time", %{
+      task: task
+    } do
+      before_ms = Repo.db_now_ms()
+      {:ok, running} = TaskEngine.start_task(task.id)
+
+      assert is_binary(running.lease)
+      assert running.lease_expires_ms >= before_ms + SuperPi.Durable.Lease.ttl_ms()
+      assert running.lease_expires_ms <= Repo.db_now_ms() + SuperPi.Durable.Lease.ttl_ms()
+
+      {:ok, _} = TaskEngine.transition_task(task.id, "pending")
+      {:ok, again} = TaskEngine.start_task(task.id)
+      assert again.lease != running.lease
+    end
+
+    test "a holder whose task was taken over cannot checkpoint, complete or fail it", %{
+      conv: conv,
+      task: task
+    } do
+      ops = [
+        fn -> TaskEngine.checkpoint_task(task.id, "p", %{}) end,
+        fn -> TaskEngine.complete_task(task.id, %{"x" => 1}) end,
+        fn -> TaskEngine.fail_task(task.id, "late") end,
+        fn -> TaskEngine.heartbeat(task.id) end
+      ]
+
+      for op <- ops do
+        if TaskEngine.get_task(task.id).status != "pending",
+          do: {:ok, _} = TaskEngine.transition_task(task.id, "pending")
+
+        pid = holder(task, op)
+        set_owner(task, "peer@host")
+        FakeMembership.set_nodes([])
+
+        assert [%{status: "pending", lease: nil}] = TaskEngine.reconcile_on_open!(conv.id)
+        {:ok, taken} = TaskEngine.start_task(task.id)
+
+        assert go(pid) == {:exit, :fenced}
+
+        stored = TaskEngine.get_task(task.id)
+        assert stored.status == "running"
+        assert stored.lease == taken.lease
+        assert stored.phase == taken.phase
+      end
+    end
+
+    test "a holder that still owns the lease works on the task and then lets it go", %{
+      task: task
+    } do
+      pid =
+        holder(task, fn ->
+          {:ok, _} = TaskEngine.checkpoint_task(task.id, "p", %{"a" => 1})
+          :ok = TaskEngine.heartbeat(task.id)
+          {:ok, done} = TaskEngine.complete_task(task.id, %{"ok" => true})
+          # The task ended: a further call is the plain invalid-status error, not a fence.
+          {done.status, TaskEngine.checkpoint_task(task.id, "p", %{})}
+        end)
+
+      assert go(pid) == {"completed", {:error, {:invalid_status, "completed"}}}
+    end
+
+    test "a process without a lease is not fenced", %{conv: conv, task: task} do
+      {:ok, _} = TaskEngine.start_task(task.id)
+      set_owner(task, "peer@host")
+      FakeMembership.set_nodes([])
+      assert [_] = TaskEngine.reconcile_on_open!(conv.id)
+      {:ok, _} = TaskEngine.start_task(task.id)
+
+      assert {:ok, %{phase: "p"}} = TaskEngine.checkpoint_task(task.id, "p", %{})
+    end
+
+    test "a holder whose task was taken over appends no entry", %{conv: conv, task: task} do
+      pid =
+        holder(task, fn ->
+          Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => []})
+        end)
+
+      set_owner(task, "peer@host")
+      FakeMembership.set_nodes([])
+      assert [_] = TaskEngine.reconcile_on_open!(conv.id)
+      {:ok, _} = TaskEngine.start_task(task.id)
+
+      assert go(pid) == {:exit, :fenced}
+
+      assert Repo.all(
+               from(e in SuperPi.Durable.Schemas.Entry, where: e.conversation_id == ^conv.id)
+             ) == []
+
+      # Another process, with no lease, still appends.
+      assert %{id: _} =
+               Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => []})
+    end
+
+    test "fencing emits telemetry with the task id", %{conv: conv, task: task} do
+      handler = "lease-#{System.unique_integer([:positive])}"
+      me = self()
+
+      :telemetry.attach(
+        handler,
+        [:super_pi, :task, :fenced],
+        fn _event, measurements, meta, _ -> send(me, {:fenced, measurements, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      pid = holder(task, fn -> TaskEngine.heartbeat(task.id) end)
+      set_owner(task, "peer@host")
+      FakeMembership.set_nodes([])
+      TaskEngine.reconcile_on_open!(conv.id)
+      {:ok, _} = TaskEngine.start_task(task.id)
+      assert go(pid) == {:exit, :fenced}
+
+      assert_receive {:fenced, %{count: 1},
+                      %{task_id: task_id, conversation_id: conv_id, source: :heartbeat}}
+
+      assert {task_id, conv_id} == {task.id, conv.id}
+    end
+
+    test "heartbeats keep the lease of a visible owner alive; without them it runs out", %{
+      conv: conv,
+      task: task
+    } do
+      lease_ms = SuperPi.Durable.Lease.ttl_ms()
+      {:ok, held} = TaskEngine.start_task(task.id, hold: true)
+      set_owner(task, "peer@host")
+
+      Clock.advance(lease_ms - 10_000)
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      :ok = TaskEngine.heartbeat(task.id)
+      assert TaskEngine.get_task(task.id).lease_expires_ms > held.lease_expires_ms
+
+      # Past the first expiry, inside the extended one.
+      Clock.advance(lease_ms - 10_000)
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      assert TaskEngine.get_task(task.id).status == "running"
+
+      # No heartbeat since: the lease ends, the visible owner counts as hung.
+      Clock.advance(lease_ms)
+
+      assert [%{status: "pending", lease: nil, lease_expires_ms: nil}] =
+               TaskEngine.reconcile_on_open!(conv.id)
+    end
+
+    test "a row without a lease expiry (older data) is decided by membership alone", %{
+      conv: conv,
+      task: task
+    } do
+      {:ok, _} = TaskEngine.start_task(task.id)
+
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id),
+        set: [owner_node: "peer@host", lease: nil, lease_expires_ms: nil]
+      )
+
+      Clock.advance(3_600_000)
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+
+      FakeMembership.set_nodes([])
+      assert [%{status: "pending"}] = TaskEngine.reconcile_on_open!(conv.id)
     end
   end
 end

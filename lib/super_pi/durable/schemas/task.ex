@@ -53,6 +53,8 @@ defmodule SuperPi.Durable.Schemas.Task do
     field(:sleep_until, :utc_datetime_usec)
     field(:attempt, :integer, default: 0)
     field(:owner_node, :string)
+    field(:lease, :string)
+    field(:lease_expires_ms, :integer)
     field(:restart_limit, :integer, default: 5)
     field(:abandon_on_restart, :boolean, default: false)
     field(:abort_requested, :boolean, default: false)
@@ -84,6 +86,8 @@ defmodule SuperPi.Durable.Schemas.Task do
       :sleep_until,
       :attempt,
       :owner_node,
+      :lease,
+      :lease_expires_ms,
       :restart_limit,
       :abandon_on_restart,
       :abort_requested,

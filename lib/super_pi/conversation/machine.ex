@@ -203,8 +203,14 @@ defmodule SuperPi.Conversation.Machine do
       tool_executor: tool_executor
     }
 
+    schedule_lease_heartbeat()
     {:ok, :recovering, data, [{:next_event, :internal, :reconcile}]}
   end
+
+  # The task lease is extended from the machine process, on the `SuperPi.Clock` timer. A machine
+  # that stops (or a node that stops) stops the heartbeat, and the lease runs out.
+  defp schedule_lease_heartbeat,
+    do: Clock.send_after(self(), :lease_heartbeat, SuperPi.Durable.Lease.heartbeat_interval_ms())
 
   # A task that was running when the machine's node stopped is pending again after the reconcile.
   # Resume it from the durable state: the user message is already stored, and nobody waits for a
@@ -220,7 +226,8 @@ defmodule SuperPi.Conversation.Machine do
       if resume? and is_nil(parked), do: TaskEngine.next_pending_generation(data.conversation_id)
 
     with %{id: _} = task <- parked || pending,
-         {:ok, task} <- if(parked, do: {:ok, task}, else: TaskEngine.start_task(task.id)) do
+         {:ok, task} <-
+           if(parked, do: {:ok, task}, else: TaskEngine.start_task(task.id, hold: true)) do
       Logger.info(
         "[Machine] resuming turn, task #{task.id}, attempt #{task.attempt}, status #{task.status}"
       )
@@ -345,6 +352,7 @@ defmodule SuperPi.Conversation.Machine do
     publish_live_state(data, "idle")
     publish_turn_end(data)
     Logger.metadata(task_id: nil)
+    TaskEngine.release_lease(data.conversation_id)
     SuperPi.Telemetry.turn_stop(data.turn_span, data.turn_status)
     # The task ended, so its scratch workspace is no longer needed.
     SuperPi.Env.Workspace.cleanup_scratch(data.conversation_id, data.turn_task_id)
@@ -371,6 +379,19 @@ defmodule SuperPi.Conversation.Machine do
 
   def handle_event({:call, from}, :get_state, state, data) do
     {:keep_state_and_data, [{:reply, from, {state, data}}]}
+  end
+
+  # A lost lease exits the machine with `:fenced` (see `TaskEngine.heartbeat/1`). A database
+  # error is only logged: the lease then runs out, and the next write fences this machine.
+  def handle_event(:info, :lease_heartbeat, _state, %__MODULE__{} = data) do
+    try do
+      if data.active_task_id, do: TaskEngine.heartbeat(data.active_task_id)
+    rescue
+      e -> Logger.warning("[Machine] lease heartbeat failed: #{Exception.message(e)}")
+    end
+
+    schedule_lease_heartbeat()
+    :keep_state_and_data
   end
 
   def handle_event({:call, from}, {:set_extensions, extensions}, _state, %__MODULE__{} = data) do
@@ -497,7 +518,7 @@ defmodule SuperPi.Conversation.Machine do
             "prompt" => transformed_text
           })
 
-        {:ok, running_task} = TaskEngine.start_task(gen_task.id)
+        {:ok, running_task} = TaskEngine.start_task(gen_task.id, hold: true)
         Logger.metadata(task_id: running_task.id)
 
         # The turn span is current in this process until the conversation is idle again.
@@ -571,7 +592,7 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{} = data
       ) do
     case data.active_task_id
-         |> TaskEngine.start_task()
+         |> TaskEngine.start_task(hold: true)
          |> check_task(data.active_task_id, "resume after steer") do
       :ok ->
         data =
@@ -826,7 +847,7 @@ defmodule SuperPi.Conversation.Machine do
       if data.active_task_id,
         do:
           data.active_task_id
-          |> TaskEngine.start_task()
+          |> TaskEngine.start_task(hold: true)
           |> check_task(data.active_task_id, "wake"),
         else: :ok
 
@@ -1596,7 +1617,7 @@ defmodule SuperPi.Conversation.Machine do
   defp resume_after_children(%__MODULE__{} = data, %TaskSchema{} = task) do
     started =
       case task.status do
-        "pending" -> task.id |> TaskEngine.start_task() |> check_task(task.id, "wake")
+        "pending" -> task.id |> TaskEngine.start_task(hold: true) |> check_task(task.id, "wake")
         _running -> :ok
       end
 
