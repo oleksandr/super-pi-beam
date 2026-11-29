@@ -261,27 +261,23 @@ defmodule SuperPi.GatewayTest do
   test "POST /v1/chat/completions streams interim tool progress into reasoning_content" do
     conv = SuperPi.Durable.Storage.create_conversation!()
 
-    Phoenix.PubSub.broadcast(
-      SuperPi.PubSub,
-      "conversation:#{conv.id}",
-      {:conversation_event, conv.id,
-       %{
-         "type" => "tool_started",
-         "name" => "bash",
-         "args" => %{"command" => "ls -la"}
-       }}
+    SuperPi.Event.publish(
+      SuperPi.Event.from_wire(%{
+        "type" => "tool_started",
+        "conversation_id" => conv.id,
+        "name" => "bash",
+        "args" => %{"command" => "ls -la"}
+      })
     )
 
-    Phoenix.PubSub.broadcast(
-      SuperPi.PubSub,
-      "conversation:#{conv.id}",
-      {:conversation_event, conv.id,
-       %{
-         "type" => "tool_completed",
-         "name" => "bash",
-         "output" => "total 0",
-         "is_error" => false
-       }}
+    SuperPi.Event.publish(
+      SuperPi.Event.from_wire(%{
+        "type" => "tool_completed",
+        "conversation_id" => conv.id,
+        "name" => "bash",
+        "output" => "total 0",
+        "is_error" => false
+      })
     )
 
     # Verify that stream handler converts tool_started and tool_completed into reasoning_content

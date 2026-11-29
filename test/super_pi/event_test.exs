@@ -362,4 +362,210 @@ defmodule SuperPi.EventTest do
              ] = out
     end
   end
+
+  describe "subscriptions (R9, T29)" do
+    alias SuperPi.Event.{Replay, Subscription}
+    alias SuperPi.RPC.Server, as: RPC
+
+    defp new_conv, do: 1_000_000 + System.unique_integer([:positive])
+    defp publish_text(conv, delta), do: Event.publish(Event.text_delta(conv, 1, 0, delta))
+
+    defp subscription_pid(conv), do: Process.get({:event_subscription, conv})
+
+    defp stats(conv), do: GenServer.call(subscription_pid(conv), :stats)
+
+    defp receive_text(conv, acc \\ "") do
+      receive do
+        {:conversation_event, ^conv, %{"type" => "text_delta", "delta" => d}} ->
+          receive_text(conv, acc <> d)
+      after
+        1_000 -> acc
+      end
+    end
+
+    test "an event arrives once, in order, and none arrives after unsubscribe" do
+      conv = new_conv()
+      :ok = Event.subscribe(conv)
+      for n <- 1..50, do: Event.publish(Event.text_delta(conv, 1, n, "x"))
+
+      for n <- 1..50 do
+        assert_receive {:conversation_event, ^conv, %{"index" => ^n}}, 1_000
+      end
+
+      refute_receive {:conversation_event, ^conv, _}, 50
+
+      :ok = Event.unsubscribe(conv)
+      publish_text(conv, "late")
+      refute_receive {:conversation_event, ^conv, _}, 50
+      assert Subscription.count(conv) == 0
+    end
+
+    test "a second subscribe replaces the first, so an event is not delivered twice" do
+      conv = new_conv()
+      :ok = Event.subscribe(conv)
+      :ok = Event.subscribe(conv)
+      publish_text(conv, "once")
+      assert_receive {:conversation_event, ^conv, %{"delta" => "once"}}, 1_000
+      refute_receive {:conversation_event, ^conv, _}, 50
+      assert Subscription.count(conv) == 1
+      Event.unsubscribe(conv)
+    end
+
+    test "a subscription stops when its consumer exits" do
+      conv = new_conv()
+      parent = self()
+
+      consumer =
+        spawn(fn ->
+          Event.subscribe(conv)
+          send(parent, {:subscribed, Process.get({:event_subscription, conv})})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      assert_receive {:subscribed, sub}, 1_000
+      ref = Process.monitor(sub)
+      send(consumer, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^sub, _}, 1_000
+    end
+
+    test "a consumer that never reads keeps a bounded mailbox and a bounded buffer" do
+      conv = new_conv()
+      :ok = Event.subscribe(conv)
+      window = SuperPi.Config.get(:event_consumer_window, 100)
+      max = SuperPi.Config.get(:event_buffer_max, 1_000)
+
+      # Each event is 600 bytes of text, so 20_000 of them are 12 MB if kept.
+      chunk = String.duplicate("x", 600)
+      for _ <- 1..20_000, do: publish_text(conv, chunk)
+
+      # The call is answered after the 20_000 events that are in the subscription's mailbox.
+      assert %{buffered: buffered} = stats(conv)
+      {:message_queue_len, in_mailbox} = Process.info(self(), :message_queue_len)
+
+      assert in_mailbox <= window
+      assert buffered <= max
+      :erlang.garbage_collect(subscription_pid(conv))
+      {:memory, bytes} = Process.info(subscription_pid(conv), :memory)
+      assert bytes < 4_000_000
+      Event.unsubscribe(conv)
+    end
+
+    test "when the consumer catches up it gets all the text of consecutive deltas" do
+      conv = new_conv()
+      :ok = Event.subscribe(conv)
+      parts = for n <- 1..3_000, do: "<#{n}>"
+      for p <- parts, do: publish_text(conv, p)
+      assert stats(conv).dropped == 0
+
+      assert receive_text(conv) == Enum.join(parts)
+      Event.unsubscribe(conv)
+    end
+
+    test "positions: true puts the replay position in the wire map" do
+      conv = new_conv()
+      :ok = Event.subscribe(conv, positions: true)
+      publish_text(conv, "a")
+      publish_text(conv, "b")
+      assert_receive {:conversation_event, ^conv, %{"delta" => "a", "stream_seq" => 1}}, 1_000
+      assert_receive {:conversation_event, ^conv, %{"delta" => "b", "stream_seq" => 2}}, 1_000
+      Event.unsubscribe(conv)
+    end
+
+    test "the replay ring numbers events and keeps the newest ones" do
+      conv = new_conv()
+      for n <- 1..300, do: Event.publish(Event.text_delta(conv, 1, n, "x"))
+
+      assert Replay.head(conv) == 300
+      %{events: events, gap: gap} = Replay.since(conv, 290)
+      assert Enum.map(events, &elem(&1, 0)) == Enum.to_list(291..300)
+      refute gap
+
+      # The ring keeps 256, so position 10 is gone.
+      %{events: old, gap: true} = Replay.since(conv, 10)
+      assert length(old) == 256
+      assert elem(hd(old), 0) == 45
+
+      # A position above the head means the counter restarted (the machine moved).
+      assert %{gap: true} = Replay.since(conv, 5_000)
+    end
+
+    test "a conversation that publishes nothing loses its ring" do
+      conv = new_conv()
+      publish_text(conv, "x")
+      assert Replay.head(conv) == 1
+
+      Application.put_env(:super_pi, :event_replay_ttl_ms, -1)
+      on_exit(fn -> Application.delete_env(:super_pi, :event_replay_ttl_ms) end)
+      send(Replay, :sweep)
+      _ = :sys.get_state(Replay)
+
+      assert Replay.head(conv) == 0
+      assert %{events: []} = Replay.since(conv, 0)
+    end
+
+    defp watch(state, params) do
+      raw =
+        Jason.encode!(%{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "session.watch",
+          "params" => params
+        })
+
+      RPC.handle_rpc_payload(raw, state)
+    end
+
+    defp queued_types(state, notifs) do
+      sent = for %{"params" => %{"events" => evs}} <- notifs, ev <- evs, do: ev
+      Enum.map(sent ++ state.coalesced_queue, & &1["type"])
+    end
+
+    test "session.watch with after_seq replays what the ring holds after that position" do
+      conv = new_conv()
+      Event.publish(Event.turn_started(conv, 1, 5))
+      Event.publish(Event.text_delta(conv, 1, 0, "a"))
+      Event.publish(Event.turn_completed(conv, 1, %{}, 6))
+
+      {reply, state, notifs} =
+        watch(RPC.new_client_state(), %{"conversation_id" => conv, "after_seq" => 1})
+
+      assert %{"result" => %{"stream_seq" => 3} = result} = reply
+      refute Map.has_key?(result, "replay_gap")
+      assert queued_types(state, notifs) == ["watch_started", "text_delta", "turn_completed"]
+
+      # The envelope names the position of the newest event, the payload is unchanged.
+      assert Enum.all?(notifs, &(&1["params"]["stream_seq"] in [nil, 2, 3]))
+      replayed = for %{"params" => %{"events" => evs}} <- notifs, ev <- evs, do: ev
+      refute Enum.any?(replayed, &Map.has_key?(&1, "stream_seq"))
+      Event.unsubscribe(conv)
+    end
+
+    test "session.watch without after_seq replays nothing, and a stale position reports a gap" do
+      conv = new_conv()
+      publish_text(conv, "a")
+
+      {reply, state, notifs} = watch(RPC.new_client_state(), %{"conversation_id" => conv})
+      assert %{"result" => %{"stream_seq" => 1}} = reply
+      assert queued_types(state, notifs) == ["watch_started"]
+      Event.unsubscribe(conv)
+
+      {reply, _, _} =
+        watch(RPC.new_client_state(), %{"conversation_id" => conv, "after_seq" => 99})
+
+      assert %{"result" => %{"replay_gap" => true}} = reply
+      Event.unsubscribe(conv)
+    end
+
+    test "session.watch rejects an after_seq that is not a non-negative integer" do
+      for bad <- [-1, "3", 1.5] do
+        {reply, _, _} =
+          watch(RPC.new_client_state(), %{"conversation_id" => 1, "after_seq" => bad})
+
+        assert %{"error" => %{"code" => -32602}} = reply
+      end
+    end
+  end
 end

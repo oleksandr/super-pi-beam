@@ -282,7 +282,6 @@ defmodule SuperPi.Gateway.RouterTurnsTest do
       conv = Storage.create_conversation!()
 
       responder = fn _payload, _ctx ->
-        topic = "conversation:#{conv.id}"
         weird = %{"command" => %{"nested" => 1}, "path" => ["a"], "query" => 5}
 
         for ev <- [
@@ -294,7 +293,7 @@ defmodule SuperPi.Gateway.RouterTurnsTest do
                 "is_error" => false
               }
             ] do
-          Phoenix.PubSub.broadcast(SuperPi.PubSub, topic, {:conversation_event, conv.id, ev})
+          SuperPi.Event.publish(SuperPi.Event.from_wire(Map.put(ev, "conversation_id", conv.id)))
         end
 
         {:ok, Faults.text_msg("fine")}
@@ -533,11 +532,7 @@ defmodule SuperPi.Gateway.RouterTurnsTest do
           "arguments" => %{"path" => "a", "content" => "FILE-SECRET-BODY"}
         }
 
-        Phoenix.PubSub.broadcast(
-          SuperPi.PubSub,
-          "conversation:#{conv.id}",
-          {:conversation_event, conv.id, ev}
-        )
+        SuperPi.Event.publish(SuperPi.Event.from_wire(Map.put(ev, "conversation_id", conv.id)))
 
         {:ok, Faults.text_msg("ok")}
       end

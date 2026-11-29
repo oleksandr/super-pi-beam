@@ -230,6 +230,8 @@ bin/super-pi rpc --stdio         # stdin/stdout, for an IDE that starts it as a 
 
 **Retrying `session.submit`.** `session.submit` waits for the end of the turn. It has a call timeout of 120 s (`config :super_pi, :rpc_submit_timeout_ms`). The server drops a submit that waited behind a running turn past that time and answers `expired`, so a client that gave up never starts a turn later. A call timeout is not a machine death: the server publishes no `turn_error` for it. To retry safely, send the optional `requestId` string in `params`. A second submit with the same `requestId` in the same conversation starts no turn and returns the result of the first turn. If the first turn did not complete, it returns an error that names its status. Without `requestId`, every submit starts a turn. The same key is the optional `requestId` of ACP `session/prompt` and the `Idempotency-Key` header of the gateway.
 
+**Resuming `session.watch`.** Each `session.event` notification has the extra field `params.stream_seq`: the replay position of its newest event. The `session.watch` result has `stream_seq` too, the position of the newest event at that moment. After a reconnect, call `session.watch` again with the optional `after_seq` set to the last `stream_seq` the client processed. The server sends the events after that position that it still holds, through the same `K = 2` window. The position is a counter per conversation on the node of the machine. It is not the durable `seq`. The server keeps `:event_replay_size` events per conversation (default 256). If events are lost (the ring starts later, or the counter restarted because the machine moved to another node), the result has `"replay_gap": true`. The client then reads the stored history (`session.context`). Event payloads are unchanged. A client that ignores `stream_seq` and `after_seq` works as before. The SSE streams (the OpenAI-compatible chunks and AG-UI) have no event ids, so they have no resume parameter. An AG-UI client that reconnects to `GET /agui/v1/sessions/:id/events` gets a state snapshot and a messages snapshot.
+
 In `--stdio` and `mcp` modes stdout carries protocol lines only; logs go to stderr (`SUPER_PI_LOG_STDERR=1`, set by the launcher). With tokens configured, a client must call `auth.login` first (see *Authentication and Ownership*).
 
 ### MCP: Client and Server
@@ -352,6 +354,8 @@ A conversation publishes typed events on the PubSub topic `conversation:<id>` as
 | Tools | `tool_started`, `tool_blocked`, `tool_completed` |
 | Questions | `permission_request`, `ui_request`, `ui_resolved` |
 | State | `state_changed`, `mode_changed`, `usage_updated`, `plan_updated`, `compaction_completed`, `notice` |
+
+**Delivery and memory.** A consumer subscribes with `SuperPi.Event.subscribe/2`. A node publishes an event to its own subscribers, and relays it only to the nodes that have a subscriber (a process group per conversation). Each subscriber has a bounded buffer between the publisher and its mailbox. The mailbox holds at most `:event_consumer_window` events (default 100). The buffer holds at most `:event_buffer_max` events (default 1000). When the buffer is full, consecutive `text_delta` or `thinking_delta` events of one message merge into one (up to 64 KiB), so the text stays whole. If an event cannot merge, the buffer drops its oldest delta, then its oldest event. Delivery is at most once. A slow client does not make the server use more memory. The RPC watch queue (`K = 2` window) merges text deltas in the same way when it is full.
 
 The machine publishes the turn events itself, so every consumer sees them, whoever submitted the turn. A *renderer* turns events into the output of one protocol. A renderer is a pure state machine (`init/1`, `render/2`, `flush/1`), not a process. The transport owns the socket and the renderer owns only its projection state, so a renderer needs no socket in a test.
 
@@ -1000,6 +1004,15 @@ Task lease (all backends, set in `config :super_pi`):
 |---|---|
 | `:task_lease_ms` | Length of a task lease in milliseconds (default `30_000`). The owner heartbeats every third of it. A longer lease delays the takeover from a hung but visible owner. A shorter one risks a takeover while a machine is blocked in a slow hook (the machine heartbeats from its own process). |
 
+Event stream (all backends, set in `config :super_pi`):
+
+| Key | Meaning |
+|---|---|
+| `:event_consumer_window` | Events that a subscriber can hold unread in its mailbox (default `100`). |
+| `:event_buffer_max` | Events in the buffer of one subscriber (default `1000`). |
+| `:event_replay_size` | Events that the node of a machine keeps per conversation for `after_seq` (default `256`). |
+| `:event_replay_ttl_ms` | A conversation that publishes nothing for this long loses its replay ring (default `600_000`). |
+
 Durable invariant check (all backends, set in `config :super_pi` or by environment variable):
 
 | Key | Meaning |
@@ -1018,6 +1031,7 @@ What the cluster guarantees:
 
 Known limits:
 
+- MCP HTTP sessions (`POST /mcp`) are kept in an ETS table of the node that answered `initialize`. A request with that `Mcp-Session-Id` on another node gets `404`, and a conforming client starts a new session. Sticky routing only saves that round trip. Sharing MCP sessions across nodes is not done.
 - Horde is eventually consistent. During a netsplit two machines can briefly exist for one conversation. The task lease prevents both from running one task.
 - Horde sometimes does not restart a machine after a hard node kill. It was seen when the first node of the Horde cluster died: the survivors dropped the machine and started nothing. The next request for the conversation starts it, and recovery resumes the turn. Until then the turn waits.
 - A resumed turn can repeat a tool call that ran before the node died.

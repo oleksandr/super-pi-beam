@@ -203,6 +203,35 @@ defmodule SuperPi.ClusterTest do
     assert_receive {:answer, {:ok, "yes"}}, 10_000
   end
 
+  test "an event goes only to the nodes that watch the conversation", %{
+    peers: [a, b, c],
+    created: created
+  } do
+    id = conversation(a, created)
+    group = SuperPi.Event.Subscription.group(id)
+    scope = SuperPi.Event.Subscription.scope()
+
+    call(b, Support, :start_event_probe, [id, self()])
+    assert_receive {:probe_ready, _}, 10_000
+
+    # The process group is the list of watchers that a publisher relays to.
+    wait_until(
+      fn -> call(a, :pg, :get_members, [scope, group]) != [] end,
+      10_000,
+      "the watcher group to replicate"
+    )
+
+    assert [pid] = call(a, :pg, :get_members, [scope, group])
+    assert node(pid) == b.node
+    assert call(c, :pg, :get_local_members, [scope, group]) == []
+
+    # A publish on A reaches B once. C is not a member, so it is sent nothing.
+    call(a, SuperPi.Event, :publish, [SuperPi.Event.text_delta(id, 1, 0, "over the wire")])
+    assert_receive {:probe_event, probe_node, %{"delta" => "over the wire"}}, 10_000
+    assert probe_node == b.node
+    refute_receive {:probe_event, _, _}, 200
+  end
+
   test "a question with no responder anywhere fails at once", %{peers: [a | _], created: created} do
     id = conversation(a, created)
     call(a, Support, :start_asker, [id, self()])

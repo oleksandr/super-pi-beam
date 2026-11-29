@@ -599,8 +599,8 @@ defmodule SuperPi.ACP.Server do
   # --- Sessions ---
 
   defp attach(st, session) do
-    Phoenix.PubSub.unsubscribe(SuperPi.PubSub, Event.topic(session.conversation_id))
-    Phoenix.PubSub.subscribe(SuperPi.PubSub, Event.topic(session.conversation_id))
+    Event.unsubscribe(session.conversation_id)
+    Event.subscribe(session.conversation_id)
     Broker.register_responder(session.conversation_id)
     register_fs(session.conversation_id, st)
     st = put_session(st, session)

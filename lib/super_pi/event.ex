@@ -2,8 +2,11 @@ defmodule SuperPi.Event do
   @moduledoc """
   The typed turn event: one schema that every interface renders.
 
-  A conversation publishes events on the PubSub topic `"conversation:<id>"` as
-  `{:conversation_event, conversation_id, wire_map}`. Before this module each producer built an
+  A conversation publishes events as `{:conversation_event, conversation_id, wire_map}`. A consumer
+  that wants them from any node subscribes with `subscribe/2`: the events pass through a bounded
+  buffer, and a node relays an event only to the nodes that have a subscriber. A process on the
+  node of the publisher can also subscribe to the PubSub topic `"conversation:<id>"` directly (no
+  buffer, no relay). Before this module each producer built an
   untyped map and each consumer (Gateway, RPC server, TUI) read it again in its own way. Now a
   producer builds an event with one function per type (the only sanctioned construction site, each
   with a `@spec`), and a consumer reads it through a renderer (`SuperPi.Event.Renderer`).
@@ -103,14 +106,71 @@ defmodule SuperPi.Event do
     }
   end
 
-  @doc "Publishes an event on the conversation topic."
+  @doc """
+  Publishes an event. It is recorded in `SuperPi.Event.Replay`, then delivered:
+
+  - on this node to the processes that subscribed to the PubSub topic (`topic/1`) directly, and
+  - to every subscription made with `subscribe/2`, on any node. A node without a subscription gets
+    nothing. Before T29 each delta went to every node.
+
+  Delivery is at most once.
+  """
   @spec publish(t()) :: :ok
   def publish(%__MODULE__{conversation_id: conv_id} = ev) do
-    Phoenix.PubSub.broadcast(
+    wire = to_wire(ev)
+    position = SuperPi.Event.Replay.record(conv_id, wire)
+
+    Phoenix.PubSub.local_broadcast(
       SuperPi.PubSub,
       topic(conv_id),
-      {:conversation_event, conv_id, to_wire(ev)}
+      {:conversation_event, conv_id, wire}
     )
+
+    SuperPi.Event.Subscription.relay(conv_id, position, wire)
+  end
+
+  @doc """
+  Subscribes the calling process to the events of a conversation. They arrive as
+  `{:conversation_event, conversation_id, wire}`. With `positions: true` the wire map also has the
+  replay position of the event under `"stream_seq"` (see `SuperPi.Event.Replay`).
+
+  The events pass through a bounded buffer (`SuperPi.Event.Subscription`), so a caller that is slow
+  to read its mailbox does not grow it without limit. A process has at most one subscription per
+  conversation: a second call replaces the first. Messages that arrived before the call stay in
+  the mailbox.
+  """
+  @spec subscribe(integer(), keyword()) :: :ok
+  def subscribe(conversation_id, opts \\ []) do
+    unsubscribe(conversation_id)
+
+    {:ok, pid} =
+      DynamicSupervisor.start_child(
+        SuperPi.EventSubscriptionSupervisor,
+        {SuperPi.Event.Subscription,
+         [consumer: self(), conversation_id: conversation_id] ++ Keyword.take(opts, [:positions])}
+      )
+
+    Process.put({:event_subscription, conversation_id}, pid)
+    :ok
+  end
+
+  @doc """
+  Ends the subscription of `subscribe/2`. It returns when the subscription has stopped, so no
+  event arrives after it. Events already in the mailbox stay there.
+  """
+  @spec unsubscribe(integer()) :: :ok
+  def unsubscribe(conversation_id) do
+    case Process.delete({:event_subscription, conversation_id}) do
+      pid when is_pid(pid) ->
+        try do
+          GenServer.stop(pid, :normal, 5_000)
+        catch
+          :exit, _ -> :ok
+        end
+
+      _ ->
+        :ok
+    end
   end
 
   @doc "PubSub topic of a conversation."

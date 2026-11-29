@@ -461,7 +461,7 @@ defmodule SuperPi.CLI do
 
   defp stop_machine(conv_id, pid) do
     GenServer.stop(pid)
-    SuperPi.Conversation.Locator.await_gone(conv_id, 50)
+    SuperPi.Conversation.Locator.await_gone(conv_id, 250)
     :ok
   end
 

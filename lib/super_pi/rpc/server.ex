@@ -34,6 +34,9 @@ defmodule SuperPi.RPC.Server do
     :listen_socket,
     :port,
     :socket_path,
+    # Supervises one process per connected client. It is linked to the server, so a stopped server
+    # takes its clients down with it.
+    :client_supervisor,
     clients: %{}
   ]
 
@@ -124,10 +127,17 @@ defmodule SuperPi.RPC.Server do
       queued = Map.get(client_state, :coalesced_queue, [])
 
       new_queue =
-        if length(queued) >= @max_coalesced_queue do
-          tl(queued) ++ [event_payload]
-        else
-          queued ++ [event_payload]
+        cond do
+          length(queued) < @max_coalesced_queue ->
+            queued ++ [event_payload]
+
+          # Full: consecutive text deltas of one message become one, so the text stays whole.
+          match?({:ok, _}, queued |> List.last() |> SuperPi.Event.Buffer.merge(event_payload)) ->
+            {:ok, merged} = SuperPi.Event.Buffer.merge(List.last(queued), event_payload)
+            List.replace_at(queued, -1, merged)
+
+          true ->
+            tl(queued) ++ [event_payload]
         end
 
       {Map.put(client_state, :coalesced_queue, new_queue), []}
@@ -202,10 +212,16 @@ defmodule SuperPi.RPC.Server do
           {sock, nil, path}
       end
 
-    server_pid = self()
-    spawn_link(fn -> accept_loop(listen_socket, server_pid) end)
+    {:ok, client_supervisor} = Task.Supervisor.start_link()
+    spawn_link(fn -> accept_loop(listen_socket, client_supervisor) end)
 
-    {:ok, %__MODULE__{listen_socket: listen_socket, port: actual_port, socket_path: socket_path}}
+    {:ok,
+     %__MODULE__{
+       listen_socket: listen_socket,
+       port: actual_port,
+       socket_path: socket_path,
+       client_supervisor: client_supervisor
+     }}
   end
 
   @impl true
@@ -245,13 +261,19 @@ defmodule SuperPi.RPC.Server do
     :ok
   end
 
-  defp accept_loop(listen_socket, server_pid) do
+  defp accept_loop(listen_socket, client_supervisor) do
     case :gen_tcp.accept(listen_socket) do
       {:ok, client_sock} ->
-        pid = spawn(fn -> serve_client_socket(client_sock, new_client_state()) end)
+        {:ok, pid} =
+          Task.Supervisor.start_child(
+            client_supervisor,
+            fn -> serve_client_socket(client_sock, new_client_state()) end,
+            shutdown: :brutal_kill
+          )
+
         :ok = :gen_tcp.controlling_process(client_sock, pid)
         send(pid, :socket_ready)
-        accept_loop(listen_socket, server_pid)
+        accept_loop(listen_socket, client_supervisor)
 
       {:error, :closed} ->
         :ok
@@ -307,15 +329,7 @@ defmodule SuperPi.RPC.Server do
 
       {:conversation_event, conv_id, event_payload} ->
         if MapSet.member?(client_state.watched_conversations, conv_id) do
-          # The RPC renderer is the identity on the wire form, with the envelope (`v`, `turn_id`) filled in.
-          {wires, _} =
-            SuperPi.Event.Renderer.RPC.render(SuperPi.Event.from_wire(event_payload), nil)
-
-          {next_state, notifications} =
-            Enum.reduce(wires, {client_state, []}, fn wire, {st, notifs} ->
-              {st, more} = enqueue_watch_event(st, wire)
-              {st, notifs ++ more}
-            end)
+          {next_state, notifications} = watch_event(client_state, event_payload)
 
           Enum.each(notifications, fn notif ->
             send_line(sock, Jason.encode!(notif) <> "\n")
@@ -347,6 +361,89 @@ defmodule SuperPi.RPC.Server do
       # stays in the mailbox for the life of the connection.
       _other ->
         client_loop(sock, client_state, buf)
+    end
+  end
+
+  # A watched event. The replay position (`stream_seq`) is not part of the event: it goes into the
+  # envelope of the notification (see `stamp/2`). An event at or below `skip_upto` was already
+  # sent by the replay of `session.watch`.
+  defp watch_event(client_state, event_payload) do
+    {pos, payload} = Map.pop(event_payload, "stream_seq")
+    skip_upto = Map.get(client_state, :skip_upto, 0)
+
+    if is_integer(pos) and pos <= skip_upto do
+      {client_state, []}
+    else
+      client_state =
+        if skip_upto > 0 and is_integer(pos),
+          do: Map.put(client_state, :skip_upto, 0),
+          else: client_state
+
+      # The RPC renderer is the identity on the wire form, with the envelope (`v`, `turn_id`) filled in.
+      {wires, _} = SuperPi.Event.Renderer.RPC.render(SuperPi.Event.from_wire(payload), nil)
+
+      client_state =
+        if is_integer(pos), do: Map.put(client_state, :stream_seq, pos), else: client_state
+
+      {next_state, notifications} =
+        Enum.reduce(wires, {client_state, []}, fn wire, {st, notifs} ->
+          {st, more} = enqueue_watch_event(st, wire)
+          {st, notifs ++ more}
+        end)
+
+      {next_state, stamp(notifications, next_state)}
+    end
+  end
+
+  # `after_seq` is the position of the last event the client processed (the `stream_seq` of a
+  # `session.event` notification or of the `session.watch` result). The events after it that the ring
+  # still holds go out now, through the same backpressure window as live events.
+  defp replay_watch(client_state, _conv_id, nil), do: {client_state, [], false}
+
+  defp replay_watch(client_state, conv_id, after_seq) do
+    %{events: events, gap: gap} = replay_since(conv_id, after_seq)
+
+    {state, notifs} =
+      Enum.reduce(events, {client_state, []}, fn {pos, wire}, {st, acc} ->
+        st = Map.put(st, :stream_seq, pos)
+        {st, more} = watch_event_wire(st, wire)
+        {st, acc ++ stamp(more, st)}
+      end)
+
+    last = events |> List.last() |> then(&if(&1, do: elem(&1, 0), else: 0))
+    {Map.put(state, :skip_upto, last), notifs, gap}
+  end
+
+  # The ring lives on the node of the machine, so ask that node.
+  defp replay_since(conv_id, position) do
+    case SuperPi.Conversation.Locator.whereis(conv_id) do
+      pid when is_pid(pid) and node(pid) != node() ->
+        try do
+          :erpc.call(node(pid), SuperPi.Event.Replay, :since, [conv_id, position], 3_000)
+        catch
+          _, _ -> %{events: [], gap: true}
+        end
+
+      _ ->
+        SuperPi.Event.Replay.since(conv_id, position)
+    end
+  end
+
+  defp watch_event_wire(client_state, wire) do
+    {wires, _} = SuperPi.Event.Renderer.RPC.render(SuperPi.Event.from_wire(wire), nil)
+
+    Enum.reduce(wires, {client_state, []}, fn w, {st, notifs} ->
+      {st, more} = enqueue_watch_event(st, w)
+      {st, notifs ++ more}
+    end)
+  end
+
+  # Adds the replay position of the newest queued event to the `session.event` envelope, so a
+  # client can resume with `after_seq`. Clients that do not know the field ignore it.
+  defp stamp(notifications, client_state) do
+    case Map.get(client_state, :stream_seq, 0) do
+      0 -> notifications
+      seq -> Enum.map(notifications, &put_in(&1, ["params", "stream_seq"], seq))
     end
   end
 
@@ -545,6 +642,10 @@ defmodule SuperPi.RPC.Server do
 
       not is_integer(Map.get(params, "conversation_id")) ->
         {:error, -32602, "Invalid params: conversation_id must be an integer"}
+
+      Map.get(params, "after_seq") != nil and
+          not (is_integer(params["after_seq"]) and params["after_seq"] >= 0) ->
+        {:error, -32602, "Invalid params: after_seq must be a non-negative integer"}
 
       true ->
         :ok
@@ -856,7 +957,7 @@ defmodule SuperPi.RPC.Server do
     conv_id = Map.fetch!(params, "conversation_id")
 
     if not MapSet.member?(client_state.watched_conversations, conv_id) do
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv_id}")
+      SuperPi.Event.subscribe(conv_id, positions: true)
     end
 
     # `"interactive": true` says this client answers `ui_request` events (see `ui.respond`).
@@ -871,13 +972,24 @@ defmodule SuperPi.RPC.Server do
         SuperPi.Event.to_wire(SuperPi.Event.watch_started(conv_id, Storage.current_seq()))
       )
 
-    {jsonrpc_result(id, %{"watching" => conv_id, "max_in_flight" => @max_in_flight_batches}),
-     next_state, notifs}
+    # The head is read after the subscription started, so no event is lost between the two.
+    {next_state, replayed, gap} = replay_watch(next_state, conv_id, Map.get(params, "after_seq"))
+
+    result =
+      %{
+        "watching" => conv_id,
+        "max_in_flight" => @max_in_flight_batches,
+        "stream_seq" => SuperPi.Event.Replay.head(conv_id)
+      }
+      |> then(&if(gap, do: Map.put(&1, "replay_gap", true), else: &1))
+
+    {jsonrpc_result(id, result), next_state, notifs ++ replayed}
   end
 
   defp dispatch_method("session.ack", params, id, client_state) do
     batch_id = Map.fetch!(params, "batch_id")
     {next_state, notifs} = ack_watch_batch(client_state, batch_id)
+    notifs = stamp(notifs, next_state)
     reply = if id, do: jsonrpc_result(id, %{"acked" => batch_id}), else: nil
     {reply, next_state, notifs}
   end

@@ -582,7 +582,7 @@ defmodule SuperPi.ClusterSupport do
   @doc "Spawns a responder: registers for the conversation and forwards each `ui_request` event to `report_to`."
   def start_responder(conversation_id, report_to) do
     spawn(fn ->
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conversation_id}")
+      SuperPi.Event.subscribe(conversation_id)
       SuperPi.UI.Broker.register_responder(conversation_id)
       send(report_to, {:responder_ready, node()})
       forward(report_to)
@@ -597,6 +597,26 @@ defmodule SuperPi.ClusterSupport do
 
       _ ->
         forward(report_to)
+    end
+  end
+
+  @doc "Spawns a subscriber: forwards each event of the conversation to `report_to` as `{:probe_event, node, wire}`."
+  def start_event_probe(conversation_id, report_to) do
+    spawn(fn ->
+      SuperPi.Event.subscribe(conversation_id)
+      send(report_to, {:probe_ready, node()})
+      probe_loop(report_to)
+    end)
+  end
+
+  defp probe_loop(report_to) do
+    receive do
+      {:conversation_event, _, wire} ->
+        send(report_to, {:probe_event, node(), wire})
+        probe_loop(report_to)
+
+      _ ->
+        probe_loop(report_to)
     end
   end
 

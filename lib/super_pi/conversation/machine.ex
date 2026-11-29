@@ -105,31 +105,60 @@ defmodule SuperPi.Conversation.Machine do
     }
   end
 
+  @doc """
+  Starts the machine and registers its name in `Horde.Registry`.
+
+  The machine starts unnamed and is registered afterwards. A `:via` name would make the machine
+  check its own registration in the lookup table, which the registry updates a moment later. When
+  it lost that race it exited with `process_not_registered_via`, and the old code retried with a
+  fixed pause inside the supervisor.
+
+  Option `:await_visible` (default `true`) waits until the name is visible to `Locator.whereis/1`.
+  The wait is a message from the registry (`SuperPi.Conversation.RegistryWatch`), not a sleep.
+  `Locator` passes `false`, so the supervisor never waits, and waits in its caller instead.
+  """
   def start_link(opts) do
     conv_id = Keyword.fetch!(opts, :conversation_id)
 
-    # The name is registered in `Horde.Registry`, which removes the entry of a machine that has just
-    # exited a moment after it ends. Until then a new machine cannot take the name. `start_link`
-    # would kill its caller with that failure, so start unlinked, retry, then link.
-    case start_registered(conv_id, opts, 100) do
-      {:ok, pid} ->
-        Process.link(pid)
-        {:ok, pid}
-
-      other ->
-        other
+    # A conversation has one machine. `:gen_statem.start` with a `:via` name made this check too.
+    case SuperPi.Conversation.Locator.whereis(conv_id) do
+      pid when is_pid(pid) -> {:error, {:already_started, pid}}
+      nil -> start_unnamed(conv_id, opts)
     end
   end
 
-  defp start_registered(conv_id, opts, tries) do
-    case :gen_statem.start(via_tuple(conv_id), __MODULE__, opts, []) do
-      {:error, {:process_not_registered_via, _}} when tries > 0 ->
-        Process.sleep(10)
-        start_registered(conv_id, opts, tries - 1)
+  defp start_unnamed(conv_id, opts) do
+    {await_visible, opts} = Keyword.pop(opts, :await_visible, true)
 
-      other ->
-        other
+    with {:ok, pid} <- :gen_statem.start_link(__MODULE__, opts, []) do
+      case register(conv_id, pid) do
+        :ok ->
+          if await_visible,
+            do:
+              SuperPi.Conversation.RegistryWatch.await_registered(
+                SuperPi.Conversation.Locator.key(conv_id),
+                pid
+              )
+
+          {:ok, pid}
+
+        {:error, reason} ->
+          :gen_statem.stop(pid)
+          {:error, reason}
+      end
     end
+  end
+
+  # Horde registers any caller's pid, so the machine does not register itself.
+  defp register(conv_id, pid) do
+    key = SuperPi.Conversation.Locator.key(conv_id)
+
+    case Horde.Registry.register_name({SuperPi.Conversation.Locator.registry(), key}, pid) do
+      :yes -> :ok
+      :no -> {:error, {:already_started, SuperPi.Conversation.Locator.whereis(conv_id)}}
+    end
+  catch
+    :exit, reason -> {:error, {:registry_unavailable, reason}}
   end
 
   def via_tuple(conversation_id) do
@@ -1267,7 +1296,7 @@ defmodule SuperPi.Conversation.Machine do
       |> SuperPi.Env.Workspace.offered_tools(mutated_agent)
 
     # One read of the history serves the system-state check and the derivation.
-    {visible, graph} = Context.visible_entries_with_graph(data.conversation_id)
+    {visible, graph} = Context.visible_entries_for_context(data.conversation_id)
 
     {_change, system_entry} =
       Context.ensure_system_state!(data.conversation_id, sections, tools, visible)

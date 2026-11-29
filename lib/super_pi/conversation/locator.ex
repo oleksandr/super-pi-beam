@@ -28,7 +28,7 @@ defmodule SuperPi.Conversation.Locator do
 
   require Logger
 
-  alias SuperPi.Conversation.Machine
+  alias SuperPi.Conversation.{Machine, RegistryWatch}
 
   @registry SuperPi.ConversationRegistry
   @start_timeout_ms 5_000
@@ -100,17 +100,22 @@ defmodule SuperPi.Conversation.Locator do
     end
   end
 
-  defp start(conversation_id, machine_opts, opts, retries \\ 50) do
+  defp start(conversation_id, machine_opts, opts) do
     restart = Keyword.get(opts, :restart, :transient)
 
     supervision =
       Keyword.get(opts, :supervision) ||
         Application.get_env(:super_pi, :machine_supervision, :horde)
 
+    # The supervisor must not wait for the registry. The wait is in `started/2`, in the caller.
+    machine_opts =
+      machine_opts
+      |> Keyword.put(:conversation_id, conversation_id)
+      |> Keyword.put(:await_visible, false)
+
     spec = %{
       id: {:conversation, conversation_id},
-      start:
-        {Machine, :start_link, [Keyword.put(machine_opts, :conversation_id, conversation_id)]},
+      start: {Machine, :start_link, [machine_opts]},
       restart: restart,
       type: :worker
     }
@@ -123,19 +128,13 @@ defmodule SuperPi.Conversation.Locator do
 
     case result do
       {:ok, pid} ->
-        {:ok, pid}
+        started(conversation_id, pid)
 
       {:ok, pid, _info} ->
-        {:ok, pid}
+        started(conversation_id, pid)
 
       {:error, {:already_started, pid}} ->
         {:ok, pid}
-
-      # The registry still holds the entry of a machine that has just exited. It removes the
-      # entry a moment later, so try again.
-      {:error, {:process_not_registered_via, _}} when retries > 0 ->
-        Process.sleep(10)
-        start(conversation_id, machine_opts, opts, retries - 1)
 
       other ->
         Logger.warning(
@@ -144,6 +143,13 @@ defmodule SuperPi.Conversation.Locator do
 
         other
     end
+  end
+
+  # `Machine.start_link/1` registered the name. Wait here, not in the supervisor, until the lookup
+  # table shows it, so that a `whereis/1` after `ensure_started/3` finds the machine.
+  defp started(conversation_id, pid) do
+    _ = RegistryWatch.await_registered(key(conversation_id), pid)
+    {:ok, pid}
   end
 
   # `Horde.DynamicSupervisor.start_child/2` waits for a reply without a deadline. When the node
@@ -163,18 +169,12 @@ defmodule SuperPi.Conversation.Locator do
     end
   end
 
-  @doc "Waits until the conversation has no registered machine. Returns `:ok` or `:timeout`."
-  def await_gone(conversation_id, tries \\ 100) do
-    cond do
-      whereis(conversation_id) == nil ->
-        :ok
-
-      tries <= 0 ->
-        :timeout
-
-      true ->
-        Process.sleep(5)
-        await_gone(conversation_id, tries - 1)
-    end
+  @doc """
+  Waits until the conversation has no registered machine. Returns `:ok` or `:timeout`. The wait
+  ends on a message from the registry, not on a poll.
+  """
+  @spec await_gone(term(), non_neg_integer()) :: :ok | :timeout
+  def await_gone(conversation_id, timeout_ms \\ 500) do
+    RegistryWatch.await_gone(key(conversation_id), timeout: timeout_ms)
   end
 end

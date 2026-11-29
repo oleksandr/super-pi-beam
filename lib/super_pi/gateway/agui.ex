@@ -112,8 +112,8 @@ defmodule SuperPi.Gateway.AGUI do
   # --- Run ---
 
   defp stream_run(conn, conv_id, pid, prompt, thread_id, run_id) do
-    Phoenix.PubSub.unsubscribe(SuperPi.PubSub, Event.topic(conv_id))
-    Phoenix.PubSub.subscribe(SuperPi.PubSub, Event.topic(conv_id))
+    Event.unsubscribe(conv_id)
+    Event.subscribe(conv_id)
 
     otel_ctx = SuperPi.Telemetry.current_ctx()
     conn = start_sse(conn)
@@ -142,7 +142,7 @@ defmodule SuperPi.Gateway.AGUI do
         try do
           run_loop(conn, conv_id, pid, task.ref, rstate)
         after
-          Phoenix.PubSub.unsubscribe(SuperPi.PubSub, Event.topic(conv_id))
+          Event.unsubscribe(conv_id)
           flush_mailbox(conv_id)
         end
 
@@ -228,8 +228,8 @@ defmodule SuperPi.Gateway.AGUI do
   # --- Attach ---
 
   defp attach(conn, conv_id) do
-    Phoenix.PubSub.unsubscribe(SuperPi.PubSub, Event.topic(conv_id))
-    Phoenix.PubSub.subscribe(SuperPi.PubSub, Event.topic(conv_id))
+    Event.unsubscribe(conv_id)
+    Event.subscribe(conv_id)
     conn = start_sse(conn)
 
     rstate =
@@ -253,7 +253,7 @@ defmodule SuperPi.Gateway.AGUI do
         :error -> conn
       end
     after
-      Phoenix.PubSub.unsubscribe(SuperPi.PubSub, Event.topic(conv_id))
+      Event.unsubscribe(conv_id)
       flush_mailbox(conv_id)
     end
   end

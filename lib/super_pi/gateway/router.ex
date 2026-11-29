@@ -983,9 +983,9 @@ defmodule SuperPi.Gateway.Router do
     created = Clock.system_seconds()
 
     # Ensure any prior subscription from keep-alive connection reuse is completely purged
-    Phoenix.PubSub.unsubscribe(SuperPi.PubSub, "conversation:#{conv_id}")
+    Event.unsubscribe(conv_id)
     flush_stale_mailbox(conv_id)
-    Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv_id}")
+    Event.subscribe(conv_id)
 
     # The request span ends when the headers are sent, so capture its context first: the turn
     # span must be its child.
@@ -1024,7 +1024,7 @@ defmodule SuperPi.Gateway.Router do
       stream_sse_loop(conn, conv_id, task.ref, rstate, pid)
     after
       # Always unsubscribe immediately so subsequent turns on this connection never multiply deltas
-      Phoenix.PubSub.unsubscribe(SuperPi.PubSub, "conversation:#{conv_id}")
+      Event.unsubscribe(conv_id)
       flush_stale_mailbox(conv_id)
     end
   end

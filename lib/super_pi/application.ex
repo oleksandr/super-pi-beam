@@ -28,6 +28,11 @@ defmodule SuperPi.Application do
         SuperPi.Repo.active_repo(),
         SuperPi.Repo.Migrator,
         {Phoenix.PubSub, name: SuperPi.PubSub},
+        # Event subscriptions: the process group of the watchers, the replay ring, and the
+        # supervisor of the buffering processes (see SuperPi.Event).
+        %{id: SuperPi.EventWatchers, start: {:pg, :start_link, [SuperPi.EventWatchers]}},
+        SuperPi.Event.Replay,
+        {DynamicSupervisor, strategy: :one_for_one, name: SuperPi.EventSubscriptionSupervisor},
         # Process groups across the connected nodes (UI broker).
         SuperPi.UI.Broker,
         SuperPi.UI.Pending,
@@ -99,8 +104,14 @@ defmodule SuperPi.Application do
 
   defp machine_tree do
     children = [
+      # The registry notifies its listener of each change. The listener must run before the registry.
+      SuperPi.Conversation.RegistryWatch,
       # One machine per conversation in the whole cluster (see SuperPi.Conversation.Locator).
-      {Horde.Registry, name: SuperPi.ConversationRegistry, keys: :unique, members: :auto},
+      {Horde.Registry,
+       name: SuperPi.ConversationRegistry,
+       keys: :unique,
+       members: :auto,
+       listeners: [SuperPi.Conversation.RegistryWatch]},
       {Horde.DynamicSupervisor,
        name: SuperPi.MachineSupervisor,
        strategy: :one_for_one,

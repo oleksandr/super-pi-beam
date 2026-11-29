@@ -32,6 +32,24 @@ defmodule SuperPi.Durable.Context do
   """
   @spec visible_entries_with_graph(integer()) :: {[Entry.t()], Graph.t()}
   def visible_entries_with_graph(conversation_id) do
+    {chain, graph} = ancestry(conversation_id)
+    {load_chain(chain, nil), graph}
+  end
+
+  @doc """
+  Like `visible_entries_with_graph/1`, but reads only what `derive/2` and `ensure_system_state!/4`
+  use: the entries from the newest compaction or reset marker on, the marker itself, and every
+  `pi.system` entry (the prompt replays all of them). A history that was never compacted comes back
+  whole. A long tool loop reads the entries since the last compaction at each step, not the whole
+  history. `derive/2` gives the same result for this list as for the full one.
+  """
+  @spec visible_entries_for_context(integer()) :: {[Entry.t()], Graph.t()}
+  def visible_entries_for_context(conversation_id) do
+    {chain, graph} = ancestry(conversation_id)
+    {load_chain(chain, newest_head_marker(chain)), graph}
+  end
+
+  defp ancestry(conversation_id) do
     chain = build_ancestry_chain(conversation_id, nil, [])
 
     graph =
@@ -46,34 +64,57 @@ defmodule SuperPi.Durable.Context do
           |> Graph.add_edge(parent_id, conv_id, label: {:fork_at, max_entry_id})
       end)
 
-    entries =
-      Enum.flat_map(chain, fn {conv_id, _parent_id, max_entry_id} ->
-        query =
-          from(e in Entry,
-            where: e.conversation_id == ^conv_id,
-            order_by: [asc: e.id]
-          )
-
-        query =
-          if is_integer(max_entry_id) do
-            from(e in query, where: e.id <= ^max_entry_id)
-          else
-            query
-          end
-
-        Repo.all(query)
-      end)
-
-    {entries, graph}
+    {chain, graph}
   end
+
+  # The chain runs from the oldest ancestor to the conversation, and entry ids grow along it, so
+  # the newest marker is in the last chain link that has one.
+  defp newest_head_marker(chain) do
+    chain
+    |> Enum.reverse()
+    |> Enum.find_value(fn {conv_id, _parent_id, max_entry_id} ->
+      # `max(id)` over the `(conversation_id, head_entry_id)` index visits only the marker rows.
+      newest =
+        from(e in Entry,
+          where: e.conversation_id == ^conv_id and not is_nil(e.head_entry_id),
+          select: max(e.id)
+        )
+        |> limit_to_fork(max_entry_id)
+        |> Repo.one()
+
+      if newest, do: Repo.get!(Entry, newest)
+    end)
+  end
+
+  # Without a marker: every entry. With one: the entries from its cutoff on, the marker, and the
+  # system entries (what `apply_head_cutoff/1` keeps, plus the marker it needs to find).
+  defp load_chain(chain, marker) do
+    Enum.flat_map(chain, fn {conv_id, _parent_id, max_entry_id} ->
+      from(e in Entry, where: e.conversation_id == ^conv_id, order_by: [asc: e.id])
+      |> limit_to_fork(max_entry_id)
+      |> since_marker(marker)
+      |> Repo.all()
+    end)
+  end
+
+  defp limit_to_fork(query, max_entry_id) when is_integer(max_entry_id),
+    do: from(e in query, where: e.id <= ^max_entry_id)
+
+  defp limit_to_fork(query, _), do: query
+
+  defp since_marker(query, nil), do: query
+
+  defp since_marker(query, %Entry{id: marker_id, head_entry_id: cutoff}),
+    do: from(e in query, where: e.id >= ^cutoff or e.kind == "pi.system" or e.id == ^marker_id)
 
   @doc """
   Derives the active LLM context for `conversation_id` according to the 10-rule specification.
-  `visible` is the result of `visible_entries_with_graph/1` when the caller already has it.
+  `visible` is the result of `visible_entries_with_graph/1` or `visible_entries_for_context/1` when
+  the caller already has it. Without it, `derive/2` reads `visible_entries_for_context/1`.
   """
   @spec derive(integer(), {[Entry.t()], Graph.t()} | nil) :: derived_context()
   def derive(conversation_id, visible \\ nil) do
-    {all_visible, graph} = visible || visible_entries_with_graph(conversation_id)
+    {all_visible, graph} = visible || visible_entries_for_context(conversation_id)
     {sections, tools} = replay_system_entries(all_visible)
 
     {head_marker, sliced_entries} = apply_head_cutoff(all_visible)
@@ -110,7 +151,7 @@ defmodule SuperPi.Durable.Context do
   @spec ensure_system_state!(integer(), [map()], [map()], [Entry.t()] | nil) ::
           {:unchanged | :full | :delta, Entry.t() | nil}
   def ensure_system_state!(conversation_id, desired_sections, desired_tools, visible \\ nil) do
-    all_visible = visible || conversation_id |> visible_entries_with_graph() |> elem(0)
+    all_visible = visible || conversation_id |> visible_entries_for_context() |> elem(0)
     system_entries = Enum.filter(all_visible, &(&1.kind == "pi.system"))
 
     norm_sections = normalize_sections(desired_sections)

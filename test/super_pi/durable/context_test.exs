@@ -235,4 +235,172 @@ defmodule SuperPi.Durable.ContextTest do
       end
     end
   end
+
+  describe "reading from the newest head marker (R10, T29)" do
+    # One step of a generated history. An index picks an entry of the current conversation,
+    # modulo the number of entries it has.
+    defp step_gen do
+      text = string(:alphanumeric, min_length: 1, max_length: 8)
+
+      one_of([
+        tuple({constant(:user), text}),
+        tuple({constant(:assistant), text}),
+        tuple({constant(:tool_pair), text}),
+        tuple({constant(:system), integer(0..3)}),
+        tuple({constant(:compact), non_negative_integer()}),
+        tuple({constant(:reset), constant(nil)}),
+        tuple({constant(:edit_omit), non_negative_integer()}),
+        tuple({constant(:edit_replace), non_negative_integer()}),
+        tuple({constant(:fork), non_negative_integer()})
+      ])
+    end
+
+    # `state` is `{current_conversation, [every_conversation], %{conversation_id => [entry]}}`.
+    defp run_step({:user, text}, state, _n), do: add_msg(state, "user", text)
+    defp run_step({:assistant, text}, state, _n), do: add_msg(state, "assistant", text)
+
+    defp run_step({:tool_pair, text}, state, n) do
+      id = "call-#{n}"
+      call = %{"type" => "tool_call", "id" => id, "name" => "read", "arguments" => %{}}
+      state = add_msg(state, "assistant", [call])
+      add_msg(state, "tool", text, %{"tool_call_id" => id, "name" => "read"})
+    end
+
+    defp run_step({:system, k}, {conv, convs, ents}, _n) do
+      sections = [%{"id" => "core", "content" => "prompt #{k}"}]
+      tools = for t <- Enum.take(["read", "write", "bash"], k), do: %{"name" => t}
+      {_, entry} = Context.ensure_system_state!(conv.id, sections, tools)
+      {conv, convs, if(entry, do: Map.update!(ents, conv.id, &(&1 ++ [entry])), else: ents)}
+    end
+
+    defp run_step({:compact, idx}, {conv, _convs, ents} = state, _n) do
+      case Map.fetch!(ents, conv.id) do
+        [] ->
+          state
+
+        own ->
+          head = Enum.at(own, rem(idx, length(own))).id
+          data = %{"summary" => "s#{head}"}
+          push(state, Storage.append_entry!(conv.id, "pi.compaction", data, head_entry_id: head))
+      end
+    end
+
+    defp run_step({:reset, nil}, {conv, _convs, _ents} = state, _n) do
+      data = %{"handoffPrompt" => "handoff"}
+      push(state, Storage.append_entry!(conv.id, "pi.reset", data, head_entry_id: :self))
+    end
+
+    defp run_step({kind, idx}, {conv, _convs, ents} = state, _n)
+         when kind in [:edit_omit, :edit_replace] do
+      case Map.fetch!(ents, conv.id) do
+        [] ->
+          state
+
+        own ->
+          target = Enum.at(own, rem(idx, length(own))).id
+
+          edit =
+            if kind == :edit_omit,
+              do: %{"op" => "omit", "target_id" => target},
+              else: %{
+                "op" => "replace",
+                "target_id" => target,
+                "replacement" => %{"role" => "user", "content" => "replaced"}
+              }
+
+          data = %{"role" => "user", "content" => "edit"}
+          push(state, Storage.append_entry!(conv.id, "pi.message", data, edits: [edit]))
+      end
+    end
+
+    # Continues in a child forked at one of the entries of the current conversation.
+    defp run_step({:fork, idx}, {conv, convs, ents} = state, _n) do
+      case Map.fetch!(ents, conv.id) do
+        [] ->
+          state
+
+        own ->
+          at = Enum.at(own, rem(idx, length(own)))
+          child = Storage.fork_conversation!(conv.id, at.id)
+          {child, [child | convs], Map.put(ents, child.id, [])}
+      end
+    end
+
+    defp push({conv, convs, ents}, entry),
+      do: {conv, convs, Map.update!(ents, conv.id, &(&1 ++ [entry]))}
+
+    defp add_msg({conv, _, _} = state, role, content, extra \\ %{}) do
+      data = Map.merge(%{"role" => role, "content" => content}, extra)
+      push(state, Storage.append_entry!(conv.id, "pi.message", data))
+    end
+
+    defp view(derived) do
+      %{
+        messages: derived.messages,
+        system_prompt: derived.system_prompt,
+        system_sections: derived.system_sections,
+        tools: derived.tools,
+        head: derived.head_marker_entry_id,
+        active_ids: Enum.map(derived.active_entries, & &1.id)
+      }
+    end
+
+    property "derive/1 gives the same context as a derivation over the full history" do
+      check all(steps <- list_of(step_gen(), min_length: 1, max_length: 30), max_runs: 60) do
+        root = Storage.create_conversation!()
+
+        {_conv, convs, _ents} =
+          steps
+          |> Enum.with_index()
+          |> Enum.reduce({root, [root], %{root.id => []}}, fn {step, n}, state ->
+            run_step(step, state, n)
+          end)
+
+        for conv <- convs do
+          full = Context.visible_entries_with_graph(conv.id)
+          pruned = Context.visible_entries_for_context(conv.id)
+
+          # The reference is the derivation over everything, as before T29.
+          expected = view(Context.derive(conv.id, full))
+          assert view(Context.derive(conv.id)) == expected
+          assert view(Context.derive(conv.id, pruned)) == expected
+
+          # The pruned list is a subsequence of the full one and keeps every system entry.
+          {all, _} = full
+          {part, _} = pruned
+          assert part -- all == []
+
+          assert Enum.filter(part, &(&1.kind == "pi.system")) ==
+                   Enum.filter(all, &(&1.kind == "pi.system"))
+
+          send(self(), {:run, length(part) < length(all), conv.parent_conversation_id != nil})
+        end
+      end
+
+      # The generator must reach the cases that matter, or the property proves nothing.
+      assert_received {:run, true, _}
+      assert_received {:run, _, true}
+      assert_received {:run, true, true}
+    end
+
+    test "a history with a compaction reads fewer entries than the full list" do
+      conv = Storage.create_conversation!()
+
+      for n <- 1..20,
+          do:
+            Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => "m#{n}"})
+
+      kept =
+        Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => "kept"})
+
+      Storage.append_entry!(conv.id, "pi.compaction", %{"summary" => "s"}, head_entry_id: kept.id)
+      Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => "after"})
+
+      {full, _} = Context.visible_entries_with_graph(conv.id)
+      {pruned, _} = Context.visible_entries_for_context(conv.id)
+
+      assert length(full) == 23
+      assert length(pruned) == 3
+    end
+  end
 end

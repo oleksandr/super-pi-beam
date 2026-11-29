@@ -56,6 +56,25 @@ defmodule SuperPi.RPC.ServerSocketTest do
       assert %{"result" => _} = call(sock, 5, "session.open", %{})
     end
 
+    test "a client connection runs under the server's supervisor and ends with the server" do
+      path = Path.join("/tmp", "rd_#{System.unique_integer([:positive])}.sock")
+      {:ok, server} = RPC.start_link(socket_path: path)
+      on_exit(fn -> File.rm(path) end)
+
+      {:ok, sock} =
+        :gen_tcp.connect({:local, to_charlist(path)}, 0, [:binary, packet: :line, active: false])
+
+      assert %{"result" => _} = call(sock, 1, "session.open", %{})
+
+      %{client_supervisor: sup} = :sys.get_state(server)
+      assert [client] = Task.Supervisor.children(sup)
+      ref = Process.monitor(client)
+
+      GenServer.stop(server)
+      assert_receive {:DOWN, ^ref, :process, ^client, _}, 5_000
+      :gen_tcp.close(sock)
+    end
+
     test "opening a conversation that does not exist is an error reply" do
       sock = connect()
 
