@@ -3,7 +3,13 @@
 defmodule FakeMCP do
   def run do
     # A banner on stdout is not JSON; a client must ignore it.
-    IO.puts("fake mcp server starting")
+    # The client may close the pipe first; that must not crash the script and spam the log.
+    try do
+      IO.puts("fake mcp server starting")
+    catch
+      _, _ -> :ok
+    end
+
     loop()
   end
 
@@ -105,4 +111,6 @@ defmodule FakeMCP do
   defp send_json(map), do: IO.puts(IO.iodata_to_binary(:json.encode(map)))
 end
 
+# A closed pipe makes the script crash while it reports to a stderr the test console shows.
+Logger.configure(level: :none)
 FakeMCP.run()

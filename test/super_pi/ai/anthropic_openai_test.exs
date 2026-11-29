@@ -394,7 +394,10 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
         adapter: fn req -> {req, Req.Response.new(status: 529, body: "")} end
       )
 
-      assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
+      # Req 0.7 warns on stderr about a function adapter. The warning is not under test.
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
+      end)
     end
 
     test "a huge retry-after is capped" do

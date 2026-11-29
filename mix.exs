@@ -12,6 +12,7 @@ defmodule SuperPi.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
+      test_coverage: [summary: [threshold: 82]],
       deps: deps(),
       dialyzer: dialyzer(),
       description:

@@ -1,4 +1,4 @@
-.PHONY: all build test cyclecheck lint typecheck test-postgres test-cluster test-postgres-tls test-image pg-up pg-down clean
+.PHONY: all build test cyclecheck lint typecheck check check-full test-faults test-sweep test-known-bugs test-repeat test-cover test-postgres test-cluster test-postgres-tls test-image pg-up pg-down clean
 
 all: build
 
@@ -20,6 +20,44 @@ cyclecheck:
 
 clean:
 	mise exec -- mix clean
+
+# Every local check of the default tier.
+check: build lint cyclecheck test
+
+# The default checks, Dialyzer, then the PostgreSQL and cluster tiers. test-postgres drops its
+# database when it ends, so the cluster tier gets a fresh one.
+check-full: check typecheck
+	$(MAKE) test-postgres
+	$(MAKE) pg-up
+	$(MAKE) test-cluster; status=$$?; $(MAKE) pg-down; exit $$status
+
+# Fault-injection tests (tag :faults).
+test-faults:
+	mise exec -- mix test --warnings-as-errors --only faults
+
+# Long sweeps (tag :sweep).
+test-sweep:
+	mise exec -- mix test --warnings-as-errors --only sweep
+
+# Tests of defects that are not fixed yet (tag :known_bug). Failures are expected, so the exit
+# status is always 0. The last line is the count.
+test-known-bugs:
+	@mkdir -p tmp
+	-@mise exec -- mix test --only known_bug > tmp/known_bugs.log 2>&1
+	@grep -E "^Result: " tmp/known_bugs.log || { tail -n 20 tmp/known_bugs.log; echo "Result: no known_bug test ran"; }
+	@echo "Full output: tmp/known_bugs.log"
+
+# The default suite N times, each run with a new random seed. Stops at the first failure.
+N ?= 5
+test-repeat:
+	for i in $$(seq 1 $(N)); do \
+	  echo "== run $$i of $(N)"; \
+	  mise exec -- mix test --warnings-as-errors || exit 1; \
+	done
+
+# Line coverage. Fails below the threshold of `test_coverage` in mix.exs.
+test-cover:
+	mise exec -- mix test --warnings-as-errors --cover
 
 PG_PORT ?= 55433
 PG_URL := ecto://postgres:postgres@127.0.0.1:$(PG_PORT)
