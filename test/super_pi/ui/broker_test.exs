@@ -36,5 +36,29 @@ defmodule SuperPi.UI.BrokerTest do
       assert div(micros, 1000) < 2_000
       refute SuperPi.UI.Broker.responder?(conv.id)
     end
+
+    test "a response to a request whose asker is down is unknown, before :pg drops the asker" do
+      request_id = "ui-0-dead-asker"
+      scope = SuperPi.UI.Broker.scope()
+      asker = spawn(fn -> SuperPi.Testing.Wait.hang() end)
+      :ok = :pg.join(scope, {:ui_pending, request_id}, asker)
+      assert SuperPi.UI.Broker.conversation_of(request_id) == 0
+
+      # Hold the :pg server so it cannot process the DOWN: the dead asker stays listed.
+      pg = Process.whereis(scope)
+      :sys.suspend(pg)
+
+      try do
+        ref = Process.monitor(asker)
+        Process.exit(asker, :kill)
+        assert_receive {:DOWN, ^ref, :process, ^asker, :killed}, 5_000
+        assert asker in :pg.get_members(scope, {:ui_pending, request_id})
+
+        assert {:error, :unknown_request} = SuperPi.UI.Broker.respond(request_id, "x")
+        assert SuperPi.UI.Broker.conversation_of(request_id) == nil
+      after
+        :sys.resume(pg)
+      end
+    end
   end
 end

@@ -144,9 +144,17 @@ defmodule SuperPi.UI.Broker do
     end
   end
 
+  # `:pg` drops an asker that exited a moment after it ends, so skip dead local ones: a request
+  # whose asker is down is unknown. A remote asker cannot be checked; `:pg` drops it on `nodedown`.
+  defp pending_askers(request_id) do
+    @scope
+    |> :pg.get_members({:ui_pending, request_id})
+    |> Enum.filter(fn pid -> node(pid) != node() or Process.alive?(pid) end)
+  end
+
   @doc "Delivers an answer. `{:error, :unknown_request}` when no question is waiting under that id."
   def respond(request_id, value) do
-    case :pg.get_members(@scope, {:ui_pending, request_id}) do
+    case pending_askers(request_id) do
       [pid | _] ->
         send(pid, {:ui_response, request_id, {:ok, value}})
         :ok
@@ -160,7 +168,7 @@ defmodule SuperPi.UI.Broker do
   def conversation_of(request_id) when is_binary(request_id) do
     with ["ui", conv, _rest] <- String.split(request_id, "-", parts: 3),
          {id, ""} <- Integer.parse(conv),
-         [_ | _] <- :pg.get_members(@scope, {:ui_pending, request_id}) do
+         [_ | _] <- pending_askers(request_id) do
       id
     else
       _ -> nil
