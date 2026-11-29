@@ -25,3 +25,7 @@ config :logger, level: :warning
 test_tmp = Path.join(System.tmp_dir!(), "super_pi_test")
 config :super_pi, app_data_dir: Path.join(test_tmp, "data")
 config :super_pi, global_config_dir: Path.join(test_tmp, "config")
+
+# Ids come from `SuperPi.Testing.Id`: a seeded sequence per test after `install/2`, real ids
+# otherwise.
+config :super_pi, :id_generator, SuperPi.Testing.Id

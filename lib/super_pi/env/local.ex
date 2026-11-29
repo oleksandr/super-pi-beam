@@ -82,7 +82,7 @@ defmodule SuperPi.Env.Local do
   defp atomic_write(path, content) do
     dir = Path.dirname(path)
     File.mkdir_p!(dir)
-    tmp = Path.join(dir, ".#{Path.basename(path)}.tmp.#{System.unique_integer([:positive])}")
+    tmp = Path.join(dir, ".#{Path.basename(path)}.tmp.#{SuperPi.Id.unique()}")
 
     case File.write(tmp, content) do
       :ok ->

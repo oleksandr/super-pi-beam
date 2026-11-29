@@ -309,7 +309,7 @@ defmodule SuperPi.Durable.Storage do
 
   defp init_builtin_docs!(conv_id, initial_agent, seq) do
     Doc.put_doc("conversation", conv_id, "pi.agent", initial_agent, seq)
-    Doc.put_doc("conversation", conv_id, "pi.provider", %{"sessionId" => Uniq.UUID.uuid7()}, seq)
+    Doc.put_doc("conversation", conv_id, "pi.provider", %{"sessionId" => SuperPi.Id.uuid7()}, seq)
     Doc.put_doc("conversation", conv_id, "pi.live", %{"status" => "idle"}, seq)
     Doc.put_doc("conversation", conv_id, "pi.inbox", %{"queued" => []}, seq)
 

@@ -38,6 +38,22 @@ defmodule SuperPi.Durable.StorageTest do
     end
   end
 
+  describe "seeded ids" do
+    test "a conversation transcript is repeatable for a fixed seed" do
+      SuperPi.Testing.Id.install(11)
+      first = Storage.create_conversation!()
+      first_session = Doc.snapshot("conversation", first.id, "pi.provider")["sessionId"]
+
+      SuperPi.Testing.Id.install(11)
+      second = Storage.create_conversation!()
+      second_session = Doc.snapshot("conversation", second.id, "pi.provider")["sessionId"]
+
+      assert first.id != second.id
+      assert first_session == second_session
+      assert first_session == "00000000-0001-" <> binary_part(first_session, 14, 22)
+    end
+  end
+
   describe "Property-Based Tests: Storage, Rewindable Documents, Forks, and DeferredFlusher" do
     property "monotonic Seq strictly increases across arbitrary interleaved operations" do
       check all(

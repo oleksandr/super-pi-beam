@@ -364,7 +364,7 @@ defmodule SuperPi.Gateway.Router do
   defp title_request?(_), do: false
 
   defp handle_title_generation(conn, messages, model, stream?) do
-    cmpl_id = "chatcmpl-title-" <> Uniq.UUID.uuid7()
+    cmpl_id = "chatcmpl-title-" <> SuperPi.Id.uuid7()
     now = System.system_time(:second)
     title_model = SuperPi.Harness.Defaults.default_model()
 
@@ -865,7 +865,7 @@ defmodule SuperPi.Gateway.Router do
             _ -> extract_assistant_msg_text(assistant_msg)
           end
 
-        cmpl_id = "chatcmpl-" <> Uniq.UUID.uuid7()
+        cmpl_id = "chatcmpl-" <> SuperPi.Id.uuid7()
         now = System.system_time(:second)
 
         usage = if is_map(assistant_msg), do: Map.get(assistant_msg, "usage", %{}), else: %{}
@@ -918,7 +918,7 @@ defmodule SuperPi.Gateway.Router do
   # --- Streaming Execution (Server-Sent Events) ---
 
   defp handle_streaming_completion(conn, conv_id, pid, user_prompt, model) do
-    cmpl_id = "chatcmpl-" <> Uniq.UUID.uuid7()
+    cmpl_id = "chatcmpl-" <> SuperPi.Id.uuid7()
     created = System.system_time(:second)
 
     # Ensure any prior subscription from keep-alive connection reuse is completely purged

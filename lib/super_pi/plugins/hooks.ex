@@ -409,7 +409,7 @@ defmodule SuperPi.Plugins.Hooks do
   # On timeout the runner kills the whole process tree. Stderr is not merged into
   # stdout, because stdout must stay valid JSON.
   defp run_with_stdin_file(cmd, json_in, working_dir, timeout_ms) do
-    tmp_in = Path.join(System.tmp_dir!(), "hook_in_#{System.unique_integer([:positive])}.json")
+    tmp_in = Path.join(System.tmp_dir!(), "hook_in_#{SuperPi.Id.unique()}.json")
     File.touch!(tmp_in)
     File.chmod!(tmp_in, 0o600)
     File.write!(tmp_in, json_in)
