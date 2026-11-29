@@ -448,6 +448,7 @@ defmodule SuperPi.CLI do
       ]
       |> maybe_put(:llm_responder, Keyword.get(opts, :llm_responder))
       |> maybe_put(:tool_executor, Keyword.get(opts, :tool_executor))
+      |> SuperPi.RuntimeOverrides.apply_to()
 
     {:ok, pid, started?} = start_or_attach_machine(conv.id, machine_opts)
 

@@ -4,7 +4,7 @@ defmodule SuperPi.CommandRunner do
 
   Plugins call `run/2`. The implementation is the module in
   `config :super_pi, :command_runner` (default `SuperPi.CommandRunner.Default`). Tests replace it
-  with `SuperPi.Testing.CommandRunner`.
+  with `SuperPi.Testing.CommandRunner`, or set `:command_runner` in `SuperPi.RuntimeOverrides`.
 
   Options:
   - `:cd` - working directory.
@@ -34,5 +34,8 @@ defmodule SuperPi.CommandRunner do
 
   @doc "The configured implementation module."
   @spec impl() :: module()
-  def impl, do: Application.get_env(:super_pi, :command_runner, SuperPi.CommandRunner.Default)
+  def impl do
+    SuperPi.RuntimeOverrides.command_runner() ||
+      Application.get_env(:super_pi, :command_runner, SuperPi.CommandRunner.Default)
+  end
 end

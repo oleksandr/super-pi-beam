@@ -286,4 +286,22 @@ defmodule SuperPi.CLIInteractiveTest do
       assert Storage.latest_conversation().id == parent.id
     end
   end
+
+  describe "runtime overrides" do
+    test "run executes a scripted turn with a tool call", %{opts: opts} do
+      SuperPi.Testing.RuntimeOverrides.install!(
+        SuperPi.Testing.RuntimeOverrides.scripted_tool_turn(
+          self(),
+          "read",
+          %{"path" => "x"},
+          "cli done"
+        )
+      )
+
+      opts = Keyword.drop(opts, [:llm_responder])
+
+      assert {0, "cli done"} = CLI.run(["run", "go"], opts)
+      assert_received {:tool_called, "read", %{"path" => "x"}}
+    end
+  end
 end

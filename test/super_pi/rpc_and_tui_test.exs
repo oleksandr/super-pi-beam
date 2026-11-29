@@ -178,4 +178,42 @@ defmodule SuperPi.RPCAndTUITest do
         drain_all_acks(st2, acc ++ new_evs)
     end
   end
+
+  describe "runtime overrides" do
+    test "session.submit runs a scripted turn with a tool call" do
+      SuperPi.Testing.RuntimeOverrides.install!(
+        SuperPi.Testing.RuntimeOverrides.scripted_tool_turn(
+          self(),
+          "read",
+          %{"path" => "r"},
+          "rpc done"
+        )
+      )
+
+      call = fn st, id, method, params ->
+        Server.handle_rpc_payload(
+          Jason.encode!(%{
+            "jsonrpc" => "2.0",
+            "id" => id,
+            "method" => method,
+            "params" => params
+          }),
+          st
+        )
+      end
+
+      {%{"result" => %{"conversation_id" => conv_id}}, st, []} =
+        call.(Server.new_client_state(), 1, "session.open", %{"harness" => "super-pi-planner"})
+
+      {%{"result" => %{"status" => "ok"}}, st, []} =
+        call.(st, 2, "session.submit", %{"conversation_id" => conv_id, "text" => "go"})
+
+      assert_received {:tool_called, "read", %{"path" => "r"}}
+
+      {%{"result" => %{"messages" => messages}}, _st, []} =
+        call.(st, 3, "session.context", %{"conversation_id" => conv_id})
+
+      assert inspect(messages) =~ "rpc done"
+    end
+  end
 end

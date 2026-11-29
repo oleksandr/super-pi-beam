@@ -1021,4 +1021,29 @@ defmodule SuperPi.ACPTest do
       assert :skip = ClientFS.maybe_read(%{}, %SuperPi.Env.Workspace{kind: "local"}, "/x", [])
     end
   end
+
+  describe "runtime overrides" do
+    test "session/prompt runs a scripted turn with a tool call", %{server: server} do
+      SuperPi.Testing.RuntimeOverrides.install!(
+        SuperPi.Testing.RuntimeOverrides.scripted_tool_turn(
+          self(),
+          "read",
+          %{"path" => "c"},
+          "acp done"
+        )
+      )
+
+      {sid, _, _} = new_session(server, %{"_meta" => %{"harness" => "super-pi-planner"}})
+
+      rpc(server, 10, "session/prompt", %{
+        "sessionId" => sid,
+        "prompt" => [%{"type" => "text", "text" => "go"}]
+      })
+
+      assert {%{"result" => %{"stopReason" => "end_turn"}}, notes} = await_response(10)
+      assert_received {:tool_called, "read", %{"path" => "c"}}
+
+      assert Enum.any?(notes, &(get_in(&1, ["params", "update", "sessionUpdate"]) == "tool_call"))
+    end
+  end
 end

@@ -54,20 +54,29 @@ defmodule SuperPi.Conversation.Locator do
   @doc """
   Returns `{:ok, pid}` for the conversation's machine, starting it if there is none.
   `machine_opts` are the options of `Machine.start_link/1` (`:extensions`, test hooks).
-  Options: `:restart` (default `:transient`), `:supervision` (default from config).
+  Options: `:restart` (default `:transient`), `:supervision` (default from config),
+  `:runtime_overrides` (test fakes, see `SuperPi.RuntimeOverrides`; they fill in the options of
+  `machine_opts` that are not set).
   """
   @spec ensure_started(term(), keyword(), keyword()) :: {:ok, pid()} | {:error, term()}
   def ensure_started(conversation_id, machine_opts \\ [], opts \\ []) do
     case whereis(conversation_id) do
-      pid when is_pid(pid) -> {:ok, pid}
-      nil -> start(conversation_id, machine_opts, opts)
+      pid when is_pid(pid) ->
+        {:ok, pid}
+
+      nil ->
+        machine_opts =
+          SuperPi.RuntimeOverrides.apply_to(machine_opts, Keyword.get(opts, :runtime_overrides))
+
+        start(conversation_id, machine_opts, opts)
     end
   end
 
   @doc """
   The pid of the conversation's machine, started with `extensions` when none runs. With
   `set_extensions: true` a running machine gets `extensions` too: the gateway resolves the harness
-  on every request. The RPC server keeps a running machine's extensions.
+  on every request. The RPC server keeps a running machine's extensions. `opts[:runtime_overrides]`
+  goes to `ensure_started/3`.
   """
   def ensure_started!(conversation_id, extensions, opts \\ []) do
     case whereis(conversation_id) do
@@ -76,7 +85,13 @@ defmodule SuperPi.Conversation.Locator do
         pid
 
       nil ->
-        {:ok, pid} = ensure_started(conversation_id, extensions: extensions)
+        {:ok, pid} =
+          ensure_started(
+            conversation_id,
+            [extensions: extensions],
+            Keyword.take(opts, [:runtime_overrides])
+          )
+
         pid
     end
   end

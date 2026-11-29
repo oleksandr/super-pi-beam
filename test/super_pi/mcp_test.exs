@@ -126,4 +126,29 @@ defmodule SuperPi.MCPTest do
 
     assert {:ok, _decoded} = Jason.decode(json_text)
   end
+
+  test "harness_task runs a scripted turn with a tool call through the runtime overrides" do
+    SuperPi.Testing.RuntimeOverrides.install!(
+      SuperPi.Testing.RuntimeOverrides.scripted_tool_turn(
+        self(),
+        "read",
+        %{"path" => "m"},
+        "mcp done"
+      )
+    )
+
+    req = %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => "harness_task", "arguments" => %{"prompt" => "go"}}
+    }
+
+    assert {:reply, %{"result" => result}, _state} =
+             Server.handle_mcp_line(Jason.encode!(req), %{})
+
+    refute result["isError"] == true
+    assert_received {:tool_called, "read", %{"path" => "m"}}
+    assert inspect(result) =~ "mcp done"
+  end
 end

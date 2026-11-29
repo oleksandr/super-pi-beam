@@ -267,4 +267,31 @@ defmodule SuperPi.GatewayTest do
     body = Jason.decode!(conn.resp_body)
     assert body["error"]["code"] == "not_found"
   end
+
+  test "a chat completion runs a scripted turn with a tool call through the runtime overrides" do
+    SuperPi.Testing.RuntimeOverrides.install!(
+      SuperPi.Testing.RuntimeOverrides.scripted_tool_turn(
+        self(),
+        "read",
+        %{"path" => "a"},
+        "gateway done"
+      )
+    )
+
+    payload = %{
+      "model" => "super-pi-planner",
+      "messages" => [%{"role" => "user", "content" => "use a tool"}],
+      "stream" => false
+    }
+
+    conn =
+      conn(:post, "/v1/chat/completions", Jason.encode!(payload))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call(@opts)
+
+    assert conn.status == 200
+    assert_received {:tool_called, "read", %{"path" => "a"}}
+    body = Jason.decode!(conn.resp_body)
+    assert hd(body["choices"])["message"]["content"] =~ "gateway done"
+  end
 end

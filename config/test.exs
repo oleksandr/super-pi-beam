@@ -30,5 +30,9 @@ config :super_pi, global_config_dir: Path.join(test_tmp, "config")
 # otherwise.
 config :super_pi, :id_generator, SuperPi.Testing.Id
 
+# Tests may set `config :super_pi, :runtime_overrides` (fake LLM, tools, runner) so that gateway,
+# RPC, ACP, MCP and CLI sessions use them. Any other environment raises when it is set.
+config :super_pi, :allow_runtime_overrides, true
+
 # A virtual clock per test (`SuperPi.Testing.Clock.start/1`). Processes without one read real time.
 config :super_pi, :clock, SuperPi.Testing.Clock
