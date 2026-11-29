@@ -174,4 +174,231 @@ defmodule SuperPi.CommandRulesTest do
       for prefix <- prefixes, do: refute(CommandRules.matches?(chain, prefixes -- [prefix]))
     end
   end
+
+  describe "differential check against a real shell" do
+    # `p` and `f` stand for any command. Each call appends one record (marker, name, argv
+    # words) to $PROBE_LOG, so pipelines and background jobs leave evidence too. `f` fails, so
+    # `f || p` runs both. One long-lived shell runs every case in a subshell, and reads the case
+    # with builtins: an exec of the shell or of `cat` costs about 25 ms per case here and breaks
+    # the time budget.
+    @loop """
+    m=$(printf '\\001')
+    nl='
+    '
+    p() { printf '%s\\0' "${m}p" "$@" >> "$PROBE_LOG"; }
+    f() { printf '%s\\0' "${m}f" "$@" >> "$PROBE_LOG"; return 1; }
+    while read -r _go; do
+      cmd=
+      while IFS= read -r line || [ -n "$line" ]; do cmd="$cmd$line$nl"; done < "$PROBE_CMD"
+      ( eval "$cmd"; wait ) </dev/null >/dev/null 2>&1
+      echo done
+    done
+    """
+
+    setup do
+      dir =
+        Path.join(System.tmp_dir!(), "command_rules_probe_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      port =
+        Port.open({:spawn_executable, "/bin/sh"}, [
+          :binary,
+          args: ["-c", @loop],
+          cd: dir,
+          env: [
+            {~c"PROBE_LOG", String.to_charlist(Path.join(dir, "log"))},
+            {~c"PROBE_CMD", String.to_charlist(Path.join(dir, "cmd"))}
+          ]
+        ])
+
+      %{probe: %{port: port, dir: dir}}
+    end
+
+    # Runs `command` in the real shell and returns the argv of every probe call, in log order.
+    defp shell_argvs(command, %{port: port, dir: dir}) do
+      log = Path.join(dir, "log")
+      File.rm(log)
+      File.write!(Path.join(dir, "cmd"), command)
+      Port.command(port, "go\n")
+
+      receive do
+        {^port, {:data, "done\n"}} -> :ok
+      after
+        5_000 -> flunk("shell did not finish #{inspect(command)}")
+      end
+
+      records =
+        case File.read(log) do
+          {:ok, data} -> data |> String.split(<<0>>) |> Enum.drop(-1)
+          {:error, :enoent} -> []
+        end
+
+      records
+      |> Enum.chunk_while(
+        nil,
+        fn
+          <<1, name::binary>>, nil -> {:cont, [name]}
+          <<1, name::binary>>, acc -> {:cont, Enum.reverse(acc), [name]}
+          word, acc -> {:cont, [word | acc]}
+        end,
+        fn
+          nil -> {:cont, nil}
+          acc -> {:cont, Enum.reverse(acc), nil}
+        end
+      )
+    end
+
+    @plain ~w(a b c p q 1 = - . / : , @ % + _ é)
+    @metachars ["|", ";", "<", ">", "*", "?", "$", "`", "\\", "(", "{", "~", "#", "!"]
+
+    defp piece_gen do
+      plain = StreamData.member_of(@plain)
+      glue = StreamData.member_of([" ", "\t", "&", "&&"])
+      meta = StreamData.member_of(@metachars)
+
+      content = fn other_quote ->
+        [{8, plain}, {3, glue}, {2, StreamData.constant(other_quote)}, {1, meta}]
+        |> StreamData.frequency()
+        |> StreamData.list_of(max_length: 5)
+        |> StreamData.map(&Enum.join/1)
+      end
+
+      StreamData.one_of([
+        plain |> StreamData.list_of(min_length: 1, max_length: 4) |> StreamData.map(&Enum.join/1),
+        StreamData.map(content.("\""), &("'" <> &1 <> "'")),
+        StreamData.map(content.("'"), &("\"" <> &1 <> "\""))
+      ])
+    end
+
+    defp arg_gen do
+      piece_gen()
+      |> StreamData.list_of(min_length: 1, max_length: 3)
+      |> StreamData.map(&Enum.join/1)
+    end
+
+    defp segment_gen do
+      {StreamData.member_of([" ", "\t", "  "]), arg_gen()}
+      |> StreamData.list_of(max_length: 4)
+      |> StreamData.map(fn args ->
+        "p" <> Enum.map_join(args, fn {sep, arg} -> sep <> arg end)
+      end)
+    end
+
+    defp chain_gen do
+      glue = StreamData.member_of(["&&", " && ", "&& ", " &&", "\t&&\t"])
+
+      StreamData.bind(
+        StreamData.list_of(segment_gen(), min_length: 1, max_length: 3),
+        fn segments ->
+          glues = StreamData.list_of(glue, length: length(segments) - 1)
+
+          StreamData.map(
+            {StreamData.member_of(["", " ", "\t"]), glues, StreamData.member_of(["", " "])},
+            fn {lead, glues, trail} ->
+              body =
+                segments
+                |> Enum.zip([nil | glues])
+                |> Enum.map_join(fn {seg, g} -> (g || "") <> seg end)
+
+              lead <> body <> trail
+            end
+          )
+        end
+      )
+    end
+
+    @edit_chars @plain ++ @metachars ++ [" ", "\t", "'", "\"", "&", "&&", "\n", "\r", <<0>>]
+
+    defp mutated_gen do
+      edit =
+        {StreamData.integer(0..500), StreamData.member_of(@edit_chars),
+         StreamData.member_of([:insert, :delete, :replace])}
+
+      StreamData.map(
+        {chain_gen(), StreamData.list_of(edit, min_length: 1, max_length: 3)},
+        fn {chain, edits} ->
+          Enum.reduce(edits, chain, fn {at, char, kind}, text ->
+            graphemes = String.graphemes(text)
+            at = rem(at, length(graphemes) + 1)
+            {head, tail} = Enum.split(graphemes, at)
+
+            case kind do
+              :insert -> head ++ [char | tail]
+              :delete -> head ++ Enum.drop(tail, 1)
+              :replace -> head ++ [char | Enum.drop(tail, 1)]
+            end
+            |> Enum.join()
+          end)
+        end
+      )
+    end
+
+    # A mutation can rename the command word, and the shell cannot run a command that does
+    # not exist. Such strings are counted as skipped, not compared.
+    defp check_differential(command, dir, counters) do
+      case CommandRules.commands(command) do
+        {:ok, argvs} ->
+          if Enum.all?(argvs, &match?(["p" | _], &1)) do
+            :counters.add(counters, 1, 1)
+
+            assert shell_argvs(command, dir) == argvs,
+                   "parser and shell disagree on #{inspect(command)}"
+          else
+            :counters.add(counters, 3, 1)
+          end
+
+        :error ->
+          :counters.add(counters, 2, 1)
+      end
+    end
+
+    property "an accepted chain gives the argv the shell gives, command for command", ctx do
+      counters = :counters.new(3, [])
+
+      check all(command <- chain_gen(), max_runs: 500) do
+        check_differential(command, ctx.probe, counters)
+      end
+
+      # A refusal-only run would pass vacuously.
+      assert :counters.get(counters, 1) >= 200
+    end
+
+    property "a mutated chain is refused or still matches the shell", ctx do
+      counters = :counters.new(3, [])
+
+      check all(command <- mutated_gen(), max_runs: 500) do
+        check_differential(command, ctx.probe, counters)
+      end
+
+      assert :counters.get(counters, 1) >= 20
+      assert :counters.get(counters, 2) >= 100
+    end
+
+    property "a string the shell runs as several commands without && is refused", ctx do
+      separators = [
+        {";", "p"},
+        {"\n", "p"},
+        {"&", "p"},
+        {"|", "p"},
+        {"||", "f"}
+      ]
+
+      word = StreamData.string(Enum.map(~c"abc123", & &1), min_length: 1, max_length: 4)
+
+      check all(
+              {separator, first} <- StreamData.member_of(separators),
+              pad <- StreamData.member_of(["", " "]),
+              a <- word,
+              b <- word,
+              max_runs: 500
+            ) do
+        command = "#{first} #{a}#{pad}#{separator}#{pad}p #{b}"
+        assert length(shell_argvs(command, ctx.probe)) >= 2, command
+        assert :error = CommandRules.commands(command), command
+        refute CommandRules.matches?(command, [["p"], ["f"]]), command
+      end
+    end
+  end
 end

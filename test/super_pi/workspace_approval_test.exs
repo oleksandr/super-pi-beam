@@ -274,4 +274,71 @@ defmodule SuperPi.WorkspaceApprovalTest do
     assert {:block, _} =
              Permissions.before_tool("list_directory", %{"path" => ctx.base}, tool_ctx)
   end
+
+  test "a machine crash with a switch_mode approval pending leaves the mode unchanged", ctx do
+    {:ok, config} = Workflow.select(ctx.agent, "plan")
+    conv = Storage.create_conversation!(agent: config)
+    subscribe(conv.id)
+    profile = fn -> Doc.snapshot("conversation", conv.id, "pi.agent")["profile"] end
+    assert profile.() == "plan"
+
+    opts = [
+      conversation_id: conv.id,
+      extensions: [Permissions, SuperPi.Plugins.Approvals, SuperPi.Plugins.Profiles],
+      llm_responder: Faults.tool_then_text_responder("switch_mode", %{"mode" => "build"}, "ok")
+    ]
+
+    {:ok, machine} = Machine.start_link(opts)
+    Process.unlink(machine)
+    machine_down = Process.monitor(machine)
+
+    task =
+      Task.async(fn ->
+        try do
+          Machine.submit(machine, "Switch to build")
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+      end)
+
+    assert_receive {:conversation_event, _, %{"type" => "permission_request"} = first}, 2000
+    assert first["tool_name"] == "switch_mode"
+
+    # The prompt is pending in the process that runs the tool. Watch it to prove it is gone.
+    [asking] = :pg.get_members(Broker.scope(), {:ui_asking, conv.id})
+    asking_down = Process.monitor(asking)
+
+    Process.exit(machine, :kill)
+    assert_receive {:DOWN, ^machine_down, :process, ^machine, :killed}, 2000
+    assert_receive {:DOWN, ^asking_down, :process, ^asking, _}, 2000
+    assert {:exit, _} = Task.await(task)
+
+    # Cleanly cancelled: nobody can answer the old request, and nothing switched.
+    assert {:error, :unknown_request} = Broker.respond(first["request_id"], "allow_once")
+    assert profile.() == "plan"
+
+    # The turn is still open in the task engine, so the restarted machine resumes it.
+    {:ok, restarted} = Machine.start_link(opts)
+    Process.unlink(restarted)
+
+    # The resumed turn either asks again (the prompt is pending again) or records the lost
+    # call as a failed one. Both are safe as long as nothing switches. Reject any new prompt.
+    assert :ok = settle_turn(first["request_id"])
+    assert profile.() == "plan"
+    GenServer.stop(restarted)
+  end
+
+  defp settle_turn(old_request_id) do
+    receive do
+      {:conversation_event, _, %{"type" => "permission_request", "request_id" => id}} ->
+        refute id == old_request_id
+        assert :ok = Broker.respond(id, "reject_once")
+        settle_turn(old_request_id)
+
+      {:conversation_event, _, %{"type" => "turn_completed"}} ->
+        :ok
+    after
+      5000 -> flunk("the resumed turn did not finish")
+    end
+  end
 end
