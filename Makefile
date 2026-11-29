@@ -1,4 +1,4 @@
-.PHONY: all build test cyclecheck lint typecheck check check-full test-faults test-sweep test-known-bugs test-repeat test-cover test-postgres test-cluster test-postgres-tls test-image pg-up pg-down clean
+.PHONY: all build test cyclecheck lint typecheck check check-full test-faults test-sweep test-known-bugs test-repeat test-cover test-postgres test-cluster test-cluster-faults test-postgres-tls test-image pg-up pg-down clean
 
 all: build
 
@@ -29,7 +29,9 @@ check: build lint cyclecheck test
 check-full: check typecheck
 	$(MAKE) test-postgres
 	$(MAKE) pg-up
-	$(MAKE) test-cluster; status=$$?; $(MAKE) pg-down; exit $$status
+	$(MAKE) test-cluster; status=$$?; \
+	  if [ $$status -eq 0 ]; then $(MAKE) test-cluster-faults; status=$$?; fi; \
+	  $(MAKE) pg-down; exit $$status
 
 # Fault-injection tests (tag :faults).
 test-faults:
@@ -89,6 +91,16 @@ test-postgres: pg-up
 test-cluster:
 	mise exec -- epmd -daemon
 	SUPER_PI_STORAGE_BACKEND=postgres DATABASE_URL=$${DATABASE_URL:-$(PG_URL)/super_pi_test} mise exec -- elixir --erl "-hidden" --name sp_ctl@127.0.0.1 --cookie super_pi_cluster_test -S mix test --only cluster test/super_pi/cluster_test.exs
+
+# Cluster fault tests: partition, pause, kill and SIGTERM of one node of three, against
+# PostgreSQL (SIGSTOP and SIGKILL, so it runs where `kill` and a local epmd work). Separate from
+# test-cluster. No Toxiproxy: the database stays reachable, a fault cuts only the distribution.
+# The controller runs with the same tick time (8 s) as the peers (see ClusterSupport).
+CLUSTER_FAULT_FILES ?= test/super_pi/cluster
+CLUSTER_FAULT_ARGS ?= --only cluster
+test-cluster-faults:
+	mise exec -- epmd -daemon
+	SUPER_PI_STORAGE_BACKEND=postgres DATABASE_URL=$${DATABASE_URL:-$(PG_URL)/super_pi_test} mise exec -- elixir --erl "-hidden -kernel net_ticktime 8" --name sp_ctl@127.0.0.1 --cookie super_pi_cluster_test -S mix test $(CLUSTER_FAULT_ARGS) $(CLUSTER_FAULT_FILES)
 
 TLS_DIR := $(CURDIR)/tmp/tls
 TLS_PORT ?= 55432
