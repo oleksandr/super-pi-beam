@@ -33,18 +33,7 @@ defmodule SuperPi.Application do
         SuperPi.AI.Providers.OpenAI.Auth,
         SuperPi.Durable.DocCache,
         {Registry, keys: :unique, name: SuperPi.Registry},
-        {DynamicSupervisor, strategy: :one_for_one, name: SuperPi.FileLockSupervisor},
-        # One machine per conversation in the whole cluster (see SuperPi.Conversation.Locator).
-        {Horde.Registry, name: SuperPi.ConversationRegistry, keys: :unique, members: :auto},
-        # The restart budget is shared by every conversation, so it is generous: one conversation that
-        # crashes at start must not exhaust it for the others.
-        {Horde.DynamicSupervisor,
-         name: SuperPi.MachineSupervisor,
-         strategy: :one_for_one,
-         members: :auto,
-         max_restarts: 100,
-         max_seconds: 5},
-        {DynamicSupervisor, strategy: :one_for_one, name: SuperPi.LocalMachineSupervisor}
+        {DynamicSupervisor, strategy: :one_for_one, name: SuperPi.FileLockSupervisor}
       ] ++
         SuperPi.Cluster.children() ++
         [
@@ -59,10 +48,48 @@ defmodule SuperPi.Application do
            name: SuperPi.Telemetry.reporter_name(), metrics: SuperPi.Telemetry.metrics()},
           SuperPi.Durable.DeferredFlusher,
           {Oban, Application.fetch_env!(:super_pi, Oban)}
-        ] ++ gateway_children
+        ] ++ gateway_children ++ [machine_tree()]
 
     opts = [strategy: :rest_for_one, name: SuperPi.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  # The machines have their own subtree, last in the `:rest_for_one` chain. Nothing is started after
+  # it, so a failure here restarts no other child (MCP, Oban, the gateway). A failure of an earlier
+  # child (the repo, say) still restarts it, which is right: machines depend on those.
+  #
+  # The restart budget of a supervisor is shared by all its children. Horde cannot give one budget
+  # per conversation, so the budget is large and the per-conversation bound is the durable task:
+  # after `restart_limit` (5) resumes it fails, and the machine stops crashing. One conversation
+  # therefore uses a few restarts of a budget that only hundreds of crash loops can use up.
+  # The registry comes first: a registry that restarts alone would drop the names of live machines.
+  @machine_restarts 1_000
+  @machine_restart_window_s 5
+
+  defp machine_tree do
+    children = [
+      # One machine per conversation in the whole cluster (see SuperPi.Conversation.Locator).
+      {Horde.Registry, name: SuperPi.ConversationRegistry, keys: :unique, members: :auto},
+      {Horde.DynamicSupervisor,
+       name: SuperPi.MachineSupervisor,
+       strategy: :one_for_one,
+       members: :auto,
+       max_restarts: @machine_restarts,
+       max_seconds: @machine_restart_window_s},
+      {DynamicSupervisor,
+       strategy: :one_for_one,
+       name: SuperPi.LocalMachineSupervisor,
+       max_restarts: @machine_restarts,
+       max_seconds: @machine_restart_window_s}
+    ]
+
+    %{
+      id: SuperPi.MachineTree,
+      start:
+        {Supervisor, :start_link,
+         [children, [strategy: :rest_for_one, name: SuperPi.MachineTree]]},
+      type: :supervisor
+    }
   end
 
   # SIGTERM stops the application. Before the supervision tree goes down, stop taking new work and

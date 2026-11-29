@@ -274,7 +274,6 @@ defmodule SuperPi.Conversation.MachineTest do
           :after_run,
           :before_compact
         ] do
-      @tag :known_bug
       test "R3: a raising #{hook} hook leaves the machine alive" do
         hook = unquote(hook)
         conv = Storage.create_conversation!()
@@ -298,7 +297,6 @@ defmodule SuperPi.Conversation.MachineTest do
       end
     end
 
-    @tag :known_bug
     test "R3: a before_request hook that returns an invalid value does not crash the machine" do
       conv = Storage.create_conversation!()
 
@@ -315,6 +313,228 @@ defmodule SuperPi.Conversation.MachineTest do
              "R3: Extension.run_before_request/3 passes an invalid return through as the new " <>
                "context, so the machine crashed later with a BadMapError; the caller got " <>
                inspect(result, limit: 4, printable_limit: 100)
+    end
+  end
+
+  # One plugin that breaks its contract in the hook named by `ctx.config[:hook]`, in the way named
+  # by `ctx.config[:mode]`. Every other hook answers like the defaults.
+  defmodule PoisonHook do
+    use SuperPi.Extension
+
+    @impl true
+    def lifecycle_effects, do: []
+
+    @impl true
+    def on_input(_text, ctx), do: poison(ctx, :on_input, :continue)
+    @impl true
+    def before_agent_start(agent, ctx), do: poison(ctx, :before_agent_start, {:ok, agent})
+    @impl true
+    def prepare_request(agent, ctx), do: poison(ctx, :prepare_request, {:ok, agent})
+    @impl true
+    def before_request(derived, ctx), do: poison(ctx, :before_request, {:ok, derived})
+    @impl true
+    def before_provider_request(payload, ctx),
+      do: poison(ctx, :before_provider_request, {:ok, payload})
+
+    @impl true
+    def after_response(msg, ctx), do: poison(ctx, :after_response, {:ok, msg})
+    @impl true
+    def before_tool(_name, _args, ctx), do: poison(ctx, :before_tool, :allow)
+
+    @impl true
+    def wrap_tool(_name, args, next, ctx) do
+      poison(ctx, :wrap_tool, nil) || next.(args)
+    end
+
+    @impl true
+    def after_tool(_name, _args, result, ctx), do: poison(ctx, :after_tool, {:ok, result})
+    @impl true
+    def after_tools(_results, ctx), do: poison(ctx, :after_tools, :continue)
+    @impl true
+    def after_run(_summary, ctx), do: poison(ctx, :after_run, :accept)
+
+    defp poison(ctx, hook, ok) do
+      if ctx.config[:hook] == hook do
+        case ctx.config[:mode] do
+          :raise -> raise "poisoned #{hook}"
+          :throw -> throw(:poisoned)
+          :exit -> exit(:poisoned)
+          :bad_return -> :not_a_valid_return
+        end
+      else
+        ok
+      end
+    end
+  end
+
+  describe "R3: a hook violation fails the turn" do
+    setup do
+      Process.flag(:trap_exit, true)
+      test_pid = self()
+      id = {:violation_probe, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:super_pi, :extension, :violation],
+        fn _event, _measurements, meta, _config -> send(test_pid, {:violation, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+      :ok
+    end
+
+    defp tool_responder, do: Faults.tool_then_text_responder("noop", %{}, "done")
+    defp tool_executor, do: fn _name, _args, _ctx -> %{"output" => "ok"} end
+
+    defp start_poisoned(conv, hook, mode) do
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [{PoisonHook, hook: hook, mode: mode}],
+          llm_responder: tool_responder(),
+          tool_executor: tool_executor()
+        )
+
+      pid
+    end
+
+    for hook <- [
+          :on_input,
+          :before_agent_start,
+          :prepare_request,
+          :before_request,
+          :before_provider_request,
+          :after_response,
+          :before_tool,
+          :after_tools,
+          :after_run
+        ],
+        mode <- [:raise, :throw, :exit, :bad_return] do
+      test "R3: #{mode} in #{hook} ends in an error, a notice and telemetry, not a crash" do
+        hook = unquote(hook)
+        conv = Storage.create_conversation!()
+        events = SuperPi.Testing.Events.capture(conv.id)
+        pid = start_poisoned(conv, hook, unquote(mode))
+
+        assert {:error, error} = Machine.submit(pid, "hello", timeout: 5_000)
+        assert Process.alive?(pid)
+
+        message = SuperPi.AI.Provider.format_error(error)
+        assert message =~ "#{hook}", "the error does not name the hook: #{message}"
+
+        assert_receive {:violation, %{module: PoisonHook, hook: ^hook, reason: reason}}, 1_000
+        assert is_binary(reason)
+
+        eventually(
+          fn ->
+            Enum.any?(SuperPi.Testing.Events.log(events), fn ev ->
+              ev["type"] == "notice" and ev["level"] == "error" and ev["message"] =~ "#{hook}"
+            end)
+          end,
+          message: "the error notice"
+        )
+
+        await_state(pid, :idle)
+      end
+    end
+
+    # `wrap_tool` and `after_tool` run in the tool task, where a plugin cannot reach the machine.
+    # A violation there ends the task: a crashed tool result, and the turn goes on (LedgerTool's
+    # `crash_after_effect` relies on this).
+    for hook <- [:wrap_tool, :after_tool], mode <- [:raise, :throw, :exit, :bad_return] do
+      test "R3: #{mode} in #{hook} gives a crashed tool result and the turn goes on" do
+        hook = unquote(hook)
+        conv = Storage.create_conversation!()
+        pid = start_poisoned(conv, hook, unquote(mode))
+
+        assert {:ok, _} = Machine.submit(pid, "hello", timeout: 5_000)
+        assert_receive {:violation, %{module: PoisonHook, hook: ^hook}}, 1_000
+
+        tool_messages = for m <- Context.derive(conv.id).messages, m["role"] == "tool", do: m
+        assert [%{"is_error" => true}] = tool_messages
+        assert Process.alive?(pid)
+      end
+    end
+
+    test "R3: a call whose before_tool hook failed gets a result, so the history stays valid" do
+      conv = Storage.create_conversation!()
+      pid = start_poisoned(conv, :before_tool, :raise)
+
+      assert {:error, _} = Machine.submit(pid, "hello", timeout: 5_000)
+
+      messages = Context.derive(conv.id).messages
+
+      call_ids =
+        for m <- messages,
+            is_list(m["content"]),
+            b <- m["content"],
+            b["type"] == "tool_call",
+            do: b["id"]
+
+      result_ids = for m <- messages, m["role"] == "tool", do: m["tool_call_id"]
+
+      assert call_ids != []
+      assert Enum.sort(call_ids) == Enum.sort(result_ids)
+    end
+
+    property "R3: 50 conversations with a random poisoned plugin each leave the supervisors alone" do
+      hooks = [
+        :on_input,
+        :before_agent_start,
+        :prepare_request,
+        :before_request,
+        :before_provider_request,
+        :after_response,
+        :before_tool,
+        :wrap_tool,
+        :after_tool,
+        :after_tools,
+        :after_run
+      ]
+
+      poison = tuple({member_of(hooks), member_of([:raise, :throw, :exit, :bad_return])})
+
+      check all(poisons <- list_of(poison, length: 50), max_runs: 1) do
+        before = supervision_pids()
+
+        outcomes =
+          for {hook, mode} <- poisons do
+            conv = Storage.create_conversation!()
+
+            {:ok, pid} =
+              Locator.ensure_started(conv.id,
+                extensions: [{PoisonHook, hook: hook, mode: mode}],
+                llm_responder: tool_responder(),
+                tool_executor: tool_executor()
+              )
+
+            result = Machine.safe_submit(pid, "hello", timeout: 5_000)
+            {Process.alive?(pid), result}
+          end
+
+        # A fault test must prove the fault happened: one violation per conversation.
+        assert length(violations_received()) == 50
+        assert Enum.all?(outcomes, fn {alive?, _result} -> alive? end)
+        assert supervision_pids() == before
+      end
+    end
+
+    defp violations_received(acc \\ []) do
+      receive do
+        {:violation, meta} -> violations_received([meta | acc])
+      after
+        0 -> acc
+      end
+    end
+
+    # The pids of the children of the application supervisor and of the machine subtree.
+    defp supervision_pids do
+      children = fn sup ->
+        for {id, pid, _type, _mods} <- Supervisor.which_children(sup), do: {id, pid}
+      end
+
+      children.(SuperPi.Supervisor) ++ children.(SuperPi.MachineTree)
     end
   end
 
@@ -538,7 +758,6 @@ defmodule SuperPi.Conversation.MachineTest do
       end
     end
 
-    @tag :known_bug
     test "R11: the machine calls on_yield when a turn parks to wait for children" do
       conv = Storage.create_conversation!()
 
@@ -572,8 +791,7 @@ defmodule SuperPi.Conversation.MachineTest do
         end
 
       assert called?,
-             "R11: on_yield was declared (as on_yield/2, the moduledoc says on_yield/3) but " <>
-               "the machine entered :awaiting_children without calling it"
+             "R11: the machine entered :awaiting_children without calling on_yield/2"
     end
   end
 

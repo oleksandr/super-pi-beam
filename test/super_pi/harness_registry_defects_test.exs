@@ -111,7 +111,7 @@ defmodule SuperPi.HarnessRegistryDefectsTest do
       assert text =~ ":terminate", "spec omits :terminate, which the machine handles: #{text}"
     end
 
-    # on_yield/3 (moduledoc) is declared as on_yield/2 and never invoked anywhere: untestable dead code.
+    # on_yield/2 is called by the machine when a turn parks: see machine_test.exs (R11).
   end
 
   describe "harness registry (harness.ex:25-40,54-57,62-108)" do

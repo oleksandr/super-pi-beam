@@ -243,6 +243,12 @@ defmodule SuperPi.Telemetry do
         measurement: :output_tokens,
         tags: [:model]
       ),
+      counter("super_pi.extension.violations.total",
+        event_name: [:super_pi, :extension, :violation],
+        measurement: :count,
+        tags: [:module, :hook],
+        tag_values: &%{module: inspect(&1.module), hook: to_string(&1.hook)}
+      ),
       counter("super_pi.tool.calls.total",
         event_name: [:super_pi, :tool, :stop],
         measurement: :duration,

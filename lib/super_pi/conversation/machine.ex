@@ -26,6 +26,7 @@ defmodule SuperPi.Conversation.Machine do
   @behaviour :gen_statem
 
   @steer_skip_text "Tool call skipped: the user steered the conversation."
+  @violation_skip_text "Tool call skipped: an extension failed."
 
   require Logger
 
@@ -448,14 +449,19 @@ defmodule SuperPi.Conversation.Machine do
       when mode in [:queue, :steer] do
     ctx = hook_ctx(data)
 
-    case Extension.run_on_input(active_extensions(data), raw_text, ctx) do
-      {:error, message} ->
+    case guard_hooks(fn -> Extension.run_on_input(active_extensions(data), raw_text, ctx) end) do
+      {:violation, e} ->
+        # No turn has started, so there is nothing to fail: the caller gets the error.
+        publish_violation(data, e)
+        {:keep_state_and_data, [{:reply, from, {:error, Exception.message(e)}}]}
+
+      {:ok, {:error, message}} ->
         {:keep_state_and_data, [{:reply, from, {:error, message}}]}
 
-      :handled ->
+      {:ok, :handled} ->
         {:keep_state_and_data, [{:reply, from, {:ok, :handled_by_extension}}]}
 
-      {:continue, transformed_text, media} ->
+      {:ok, {:continue, transformed_text, media}} ->
         content_items =
           [%{"type" => "text", "text" => transformed_text}] ++
             case media do
@@ -585,65 +591,12 @@ defmodule SuperPi.Conversation.Machine do
 
     agent_doc = Doc.snapshot("conversation", data.conversation_id, "pi.agent") || %{}
 
-    {stored_agent, mutated_agent} =
-      Extension.run_agent_start(active_extensions(data), agent_doc, ctx)
+    case guard_hooks(fn -> Extension.run_agent_start(active_extensions(data), agent_doc, ctx) end) do
+      {:ok, {stored_agent, mutated_agent}} ->
+        prepare_request(data, ctx, agent_doc, stored_agent, mutated_agent)
 
-    if stored_agent != agent_doc do
-      Storage.configure_agent!(data.conversation_id, stored_agent)
-    end
-
-    sections =
-      case Map.get(mutated_agent, "systemSections") do
-        list when is_list(list) -> list
-        _ -> [%{"id" => "core", "content" => "You are Super-Pi-BEAM."}]
-      end
-
-    # Only tools that the workspace can serve are offered (`SuperPi.Env.Workspace`).
-    tools =
-      Map.get(mutated_agent, "tools", [])
-      |> SuperPi.Env.Workspace.offered_tools(mutated_agent)
-
-    # One read of the history serves the system-state check and the derivation.
-    {visible, graph} = Context.visible_entries_with_graph(data.conversation_id)
-
-    {_change, system_entry} =
-      Context.ensure_system_state!(data.conversation_id, sections, tools, visible)
-
-    derived = Context.derive(data.conversation_id, {visible ++ List.wrap(system_entry), graph})
-    derived = Extension.run_before_request(active_extensions(data), derived, ctx)
-
-    effective_payload_model =
-      Map.get(derived, :model) || Map.get(mutated_agent, "model", "claude-sonnet-4-5")
-
-    provider_payload = %{
-      model: effective_payload_model,
-      messages: derived.messages,
-      system_sections: derived.system_sections,
-      tools: derived.tools,
-      json_schema: Map.get(mutated_agent, "jsonSchema")
-    }
-
-    case Extension.run_before_provider_request(active_extensions(data), provider_payload, ctx) do
-      {:ok, final_payload} ->
-        checkpoint =
-          if data.active_task_id,
-            do:
-              data.active_task_id
-              |> TaskEngine.checkpoint_task("streaming_llm", %{"model" => final_payload.model})
-              |> check_task(data.active_task_id, "checkpoint"),
-            else: :ok
-
-        case checkpoint do
-          :ok ->
-            {:next_state, :streaming_llm, data,
-             [{:next_event, :internal, {:invoke_llm, final_payload}}]}
-
-          {:error, reason} ->
-            finish_run_with_error(data, {:task_transition_failed, reason})
-        end
-
-      {:abort, reason} ->
-        finish_run_with_error(data, reason)
+      {:violation, e} ->
+        fail_on_violation(data, e)
     end
   end
 
@@ -699,65 +652,11 @@ defmodule SuperPi.Conversation.Machine do
         end
 
         # `after_response` runs before tool dispatch: what it returns is stored and dispatched.
-        assistant_msg =
-          try do
-            case Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx) do
-              %{} = msg -> msg
-              _ -> assistant_msg
-            end
-          rescue
-            _ -> assistant_msg
-          end
-
-        content =
-          case Map.get(assistant_msg, "content") do
-            list when is_list(list) -> list
-            _ -> []
-          end
-
-        Storage.append_entry!(next_data.conversation_id, "pi.message", %{
-          "role" => "assistant",
-          "content" => content,
-          "usage" => usage
-        })
-
-        Event.publish(
-          Event.message_completed(
-            next_data.conversation_id,
-            next_data.turn_task_id,
-            "assistant",
-            content,
-            usage
-          )
-        )
-
-        tool_calls =
-          content
-          |> Enum.filter(fn b -> is_map(b) and Map.get(b, "type") == "tool_call" end)
-
-        next_data = %__MODULE__{next_data | last_assistant_message: assistant_msg, retry_count: 0}
-
-        cond do
-          next_data.steer_preempted ->
-            record_skipped_results(next_data.conversation_id, tool_calls, @steer_skip_text)
-
-            {:next_state, :preparing_request, flush_steer_messages(next_data),
-             [{:next_event, :internal, :prepare}]}
-
-          tool_calls != [] ->
-            if next_data.active_task_id do
-              TaskEngine.checkpoint_task(next_data.active_task_id, "executing_tools", %{
-                "toolCount" => length(tool_calls)
-              })
-            end
-
-            send(self(), :next_tool)
-
-            {:next_state, :executing_tools,
-             %__MODULE__{next_data | pending_tool_calls: tool_calls, completed_tool_results: []}}
-
-          true ->
-            {:next_state, :settling_run, next_data, [{:next_event, :internal, :verify_run}]}
+        case guard_hooks(fn ->
+               Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx)
+             end) do
+          {:ok, assistant_msg} -> handle_response(next_data, assistant_msg, usage)
+          {:violation, e} -> fail_on_violation(next_data, e)
         end
 
       {:retry_after, delay_ms} ->
@@ -955,14 +854,13 @@ defmodule SuperPi.Conversation.Machine do
       {:next_state, :settling_run, data, [{:next_event, :internal, :settle}]}
     else
       after_tools_res =
-        try do
-          Extension.run_after_tools(active_extensions(data), results, ctx)
-        rescue
-          _ -> :continue
-        end
+        guard_hooks(fn -> Extension.run_after_tools(active_extensions(data), results, ctx) end)
 
       case after_tools_res do
-        {:steer, steer_msg} ->
+        {:violation, e} ->
+          fail_on_violation(data, e)
+
+        {:ok, {:steer, steer_msg}} ->
           Storage.append_entry!(data.conversation_id, "pi.message", %{
             "role" => "user",
             "content" => [%{"type" => "text", "text" => steer_msg}]
@@ -970,14 +868,14 @@ defmodule SuperPi.Conversation.Machine do
 
           next_after_tools(data)
 
-        {:handoff, handoff_cfg} ->
+        {:ok, {:handoff, handoff_cfg}} ->
           Storage.configure_agent!(data.conversation_id, handoff_cfg)
           next_after_tools(data)
 
-        :terminate ->
+        {:ok, :terminate} ->
           {:next_state, :settling_run, data, [{:next_event, :internal, :settle}]}
 
-        _other ->
+        {:ok, :continue} ->
           next_after_tools(data)
       end
     end
@@ -997,14 +895,15 @@ defmodule SuperPi.Conversation.Machine do
     data = %__MODULE__{data | pending_tool_calls: rest}
 
     before_tool_res =
-      try do
+      guard_hooks(fn ->
         Extension.run_before_tool(active_extensions(data), tool_name, raw_args, ctx)
-      rescue
-        e -> {:block, "Extension error: #{Exception.message(e)}"}
-      end
+      end)
 
     case before_tool_res do
-      {:block, reason} ->
+      {:violation, e} ->
+        fail_on_violation_with_open_calls(data, [tc | rest], e)
+
+      {:ok, {:block, reason}} ->
         Event.publish(
           Event.tool_blocked(data.conversation_id, data.turn_task_id, tool_id, tool_name, reason)
         )
@@ -1018,7 +917,7 @@ defmodule SuperPi.Conversation.Machine do
           "details" => %{"blocked" => true}
         })
 
-      decision when elem(decision, 0) in [:allow, :allow_overwritten] ->
+      {:ok, decision} when elem(decision, 0) in [:allow, :allow_overwritten] ->
         {validated_args, overwritten_keys} =
           case decision do
             {:allow, a} -> {a, []}
@@ -1121,8 +1020,11 @@ defmodule SuperPi.Conversation.Machine do
     ctx = hook_ctx(data)
     summary = %{last_message: data.last_assistant_message, conversation_id: data.conversation_id}
 
-    case Extension.run_after_run(active_extensions(data), summary, ctx) do
-      {:continue, verification_prompt} ->
+    case guard_hooks(fn -> Extension.run_after_run(active_extensions(data), summary, ctx) end) do
+      {:violation, e} ->
+        fail_on_violation(data, e)
+
+      {:ok, {:continue, verification_prompt}} ->
         Storage.append_entry!(data.conversation_id, "pi.message", %{
           "role" => "user",
           "content" => [%{"type" => "text", "text" => verification_prompt}]
@@ -1130,7 +1032,7 @@ defmodule SuperPi.Conversation.Machine do
 
         {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
 
-      :accept ->
+      {:ok, :accept} ->
         complete_run(data)
     end
   end
@@ -1193,16 +1095,25 @@ defmodule SuperPi.Conversation.Machine do
     ctx = hook_ctx(data)
     {visible, _graph} = Context.visible_entries_with_graph(data.conversation_id)
 
+    hook_result =
+      guard_hooks(fn ->
+        Extension.run_before_compact(
+          active_extensions(data),
+          %{entries: visible, opts: opts},
+          ctx
+        )
+      end)
+
     compaction_reply =
-      case Extension.run_before_compact(
-             active_extensions(data),
-             %{entries: visible, opts: opts},
-             ctx
-           ) do
-        :cancel ->
+      case hook_result do
+        {:violation, e} ->
+          publish_violation(data, e)
+          {:error, Exception.message(e)}
+
+        {:ok, :cancel} ->
           {:ok, :cancelled}
 
-        {:compacted, summary_text, custom_data} ->
+        {:ok, {:compacted, summary_text, custom_data}} ->
           head_id = find_compaction_cutoff_id(visible)
 
           entry =
@@ -1215,7 +1126,7 @@ defmodule SuperPi.Conversation.Machine do
 
           {:ok, %{entry_id: entry.id, summary: summary_text, head_entry_id: head_id}}
 
-        :default ->
+        {:ok, :default} ->
           case SuperPi.Compaction.compact!(data.conversation_id, :manual, opts) do
             {:ok, %{entry: entry, summary: summary_text, head_entry_id: head_id} = res} ->
               {:ok,
@@ -1241,6 +1152,167 @@ defmodule SuperPi.Conversation.Machine do
 
   defp publish_compaction(_conv_id, _other), do: :ok
 
+  defp prepare_request(data, ctx, agent_doc, stored_agent, mutated_agent) do
+    if stored_agent != agent_doc do
+      Storage.configure_agent!(data.conversation_id, stored_agent)
+    end
+
+    sections =
+      case Map.get(mutated_agent, "systemSections") do
+        list when is_list(list) -> list
+        _ -> [%{"id" => "core", "content" => "You are Super-Pi-BEAM."}]
+      end
+
+    # Only tools that the workspace can serve are offered (`SuperPi.Env.Workspace`).
+    tools =
+      Map.get(mutated_agent, "tools", [])
+      |> SuperPi.Env.Workspace.offered_tools(mutated_agent)
+
+    # One read of the history serves the system-state check and the derivation.
+    {visible, graph} = Context.visible_entries_with_graph(data.conversation_id)
+
+    {_change, system_entry} =
+      Context.ensure_system_state!(data.conversation_id, sections, tools, visible)
+
+    derived = Context.derive(data.conversation_id, {visible ++ List.wrap(system_entry), graph})
+
+    case guard_hooks(fn ->
+           Extension.run_before_request(active_extensions(data), derived, ctx)
+         end) do
+      {:ok, derived} -> dispatch_request(data, ctx, mutated_agent, derived)
+      {:violation, e} -> fail_on_violation(data, e)
+    end
+  end
+
+  defp dispatch_request(data, ctx, mutated_agent, derived) do
+    effective_payload_model =
+      Map.get(derived, :model) || Map.get(mutated_agent, "model", "claude-sonnet-4-5")
+
+    provider_payload = %{
+      model: effective_payload_model,
+      messages: derived.messages,
+      system_sections: derived.system_sections,
+      tools: derived.tools,
+      json_schema: Map.get(mutated_agent, "jsonSchema")
+    }
+
+    hook_result =
+      guard_hooks(fn ->
+        Extension.run_before_provider_request(active_extensions(data), provider_payload, ctx)
+      end)
+
+    case hook_result do
+      {:violation, e} ->
+        fail_on_violation(data, e)
+
+      {:ok, {:ok, final_payload}} ->
+        checkpoint =
+          if data.active_task_id,
+            do:
+              data.active_task_id
+              |> TaskEngine.checkpoint_task("streaming_llm", %{"model" => final_payload.model})
+              |> check_task(data.active_task_id, "checkpoint"),
+            else: :ok
+
+        case checkpoint do
+          :ok ->
+            {:next_state, :streaming_llm, data,
+             [{:next_event, :internal, {:invoke_llm, final_payload}}]}
+
+          {:error, reason} ->
+            finish_run_with_error(data, {:task_transition_failed, reason})
+        end
+
+      {:ok, {:abort, reason}} ->
+        finish_run_with_error(data, reason)
+    end
+  end
+
+  # Stores the assistant message (as `after_response` left it) and dispatches its tool calls.
+  defp handle_response(%__MODULE__{} = next_data, assistant_msg, usage) do
+    content =
+      case Map.get(assistant_msg, "content") do
+        list when is_list(list) -> list
+        _ -> []
+      end
+
+    Storage.append_entry!(next_data.conversation_id, "pi.message", %{
+      "role" => "assistant",
+      "content" => content,
+      "usage" => usage
+    })
+
+    Event.publish(
+      Event.message_completed(
+        next_data.conversation_id,
+        next_data.turn_task_id,
+        "assistant",
+        content,
+        usage
+      )
+    )
+
+    tool_calls =
+      content
+      |> Enum.filter(fn b -> is_map(b) and Map.get(b, "type") == "tool_call" end)
+
+    next_data = %__MODULE__{next_data | last_assistant_message: assistant_msg, retry_count: 0}
+
+    cond do
+      next_data.steer_preempted ->
+        record_skipped_results(next_data.conversation_id, tool_calls, @steer_skip_text)
+
+        {:next_state, :preparing_request, flush_steer_messages(next_data),
+         [{:next_event, :internal, :prepare}]}
+
+      tool_calls != [] ->
+        if next_data.active_task_id do
+          TaskEngine.checkpoint_task(next_data.active_task_id, "executing_tools", %{
+            "toolCount" => length(tool_calls)
+          })
+        end
+
+        send(self(), :next_tool)
+
+        {:next_state, :executing_tools,
+         %__MODULE__{next_data | pending_tool_calls: tool_calls, completed_tool_results: []}}
+
+      true ->
+        {:next_state, :settling_run, next_data, [{:next_event, :internal, :verify_run}]}
+    end
+  end
+
+  # Extension runners raise `Extension.Violation` (or `ArgumentError` for a bad config) when a plugin
+  # breaks its contract. The machine turns that into a failed turn instead of a crash, and a crash
+  # of one conversation never reaches the supervisor budget the others share.
+  defp guard_hooks(fun) do
+    {:ok, fun.()}
+  rescue
+    e -> {:violation, e}
+  end
+
+  defp publish_violation(%__MODULE__{} = data, exception) do
+    Event.publish(
+      Event.notice(
+        data.conversation_id,
+        data.turn_task_id,
+        "error",
+        Exception.message(exception)
+      )
+    )
+  end
+
+  defp fail_on_violation(%__MODULE__{} = data, exception) do
+    publish_violation(data, exception)
+    finish_run_with_error(data, exception)
+  end
+
+  # Used when a hook fails while tool calls of the assistant message have no result yet.
+  defp fail_on_violation_with_open_calls(%__MODULE__{} = data, calls, exception) do
+    record_skipped_results(data.conversation_id, calls, @violation_skip_text)
+    fail_on_violation(%__MODULE__{data | pending_tool_calls: []}, exception)
+  end
+
   defp finish_run_with_error(%__MODULE__{} = data, reason) do
     if data.active_task_id do
       TaskEngine.fail_task(data.active_task_id, %{"error" => inspect(reason)})
@@ -1260,7 +1332,9 @@ defmodule SuperPi.Conversation.Machine do
      actions}
   end
 
-  # Runs in the tool task: `wrap_tool` around the sandboxed executor, then `after_tool`.
+  # Runs in the tool task: `wrap_tool` around the sandboxed executor, then `after_tool`. A violation
+  # of either hook (see `Extension.Violation`) ends the task. The machine records a crashed tool
+  # result and the turn goes on: the plugin cannot reach the machine from there.
   defp run_tool_pipeline(
          data,
          tool_id,
@@ -1380,8 +1454,26 @@ defmodule SuperPi.Conversation.Machine do
   defp next_after_tools(%__MODULE__{await: nil} = data),
     do: {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
 
-  defp next_after_tools(%__MODULE__{} = data),
-    do: {:next_state, :awaiting_children, data, [{:next_event, :internal, :await_check}]}
+  # The turn parks. `on_yield` plugins are told once, when the batch ends (not when a restarted
+  # machine finds the turn already parked).
+  defp next_after_tools(%__MODULE__{} = data) do
+    info = %{
+      conversation_id: data.conversation_id,
+      task_id: data.active_task_id,
+      task_ids: data.await["task_ids"],
+      policy: data.await["policy"]
+    }
+
+    case guard_hooks(fn ->
+           Extension.run_on_yield(active_extensions(data), info, hook_ctx(data))
+         end) do
+      {:ok, :ok} ->
+        {:next_state, :awaiting_children, data, [{:next_event, :internal, :await_check}]}
+
+      {:violation, e} ->
+        fail_on_violation(data, e)
+    end
+  end
 
   # --- Subagents ---
 

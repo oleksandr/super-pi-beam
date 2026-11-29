@@ -47,10 +47,37 @@ defmodule SuperPi.Extension do
   7. `before_tool/3` — Permission gate and input validator before a tool executes (`:allow`, `{:block, reason}`, `{:mutate_input, map}`).
   8. `wrap_tool/4` — Higher-order middleware around tool execution (`next.(args)`).
   9. `after_tool/4` — Post-processes 3-channel tool output (`output`, `structured_output`, `details`) before recording `pi.event`.
-  10. `after_tools/3` — Runs after a parallel tool batch settles (`:continue`, `{:steer, msg}`, `{:handoff, agent}`).
-  11. `on_yield/3` — Intercepts child task or external yield waits.
+  10. `after_tools/2` — Runs after a parallel tool batch settles (`:continue`, `{:steer, msg}`, `{:handoff, agent}`, `:terminate`).
+  11. `on_yield/2` — Notifies the plugin that a turn parks to wait for child tasks. Returns `:ok`; the return value is ignored.
   12. `after_run/2` — Verification and continuation gate when the assistant stops calling tools (`:accept` or `{:continue, follow_up_prompt}`).
+
+  ## A faulty hook fails one turn
+
+  Every runner guards its hook call. A raise, a throw, an exit, or a return outside the callback
+  type is a violation: the runner emits `[:super_pi, :extension, :violation]`
+  (`module`, `hook`, `reason` in the metadata) and raises `SuperPi.Extension.Violation`. The machine
+  catches it, publishes a `notice` event and fails the turn with the violation as the error. The
+  machine process, its supervisor and other conversations are not affected. An invalid return is
+  never passed on as the new value.
+
+  `wrap_tool/4` and `after_tool/4` run in the tool task. A violation there ends the task: the call
+  gets a crashed tool result and the turn goes on. Compaction replies `{:error, message}` and
+  starts no turn.
   """
+
+  defmodule Violation do
+    @moduledoc """
+    A hook raised, threw, exited, or returned a value outside its callback type. `reason` is a
+    string. `SuperPi.Conversation.Machine` turns it into a failed turn.
+    """
+    defexception [:module, :hook, :reason]
+
+    @impl true
+    def message(%{module: module, hook: hook, reason: reason}),
+      do: "extension #{inspect(module)} broke the #{hook} hook: #{reason}"
+  end
+
+  require Logger
 
   @type context :: map()
 
@@ -325,7 +352,7 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :on_input, 2) do
-        case mod.on_input(cur_input, mod_ctx) do
+        case call_hook(mod, :on_input, [cur_input, mod_ctx]) do
           :continue ->
             {:cont, {:continue, cur_input, cur_media}}
 
@@ -361,14 +388,8 @@ defmodule SuperPi.Extension do
       {mod, _} = unpack_ext(ext)
 
       if function_exported?(mod, hook, 2) do
-        case apply(mod, hook, [acc, ext_ctx(ext, ctx)]) do
-          {:ok, next} when is_map(next) ->
-            next
-
-          other ->
-            raise ArgumentError,
-                  "#{inspect(mod)}.#{hook}/2 must return {:ok, map}, got #{inspect(other)}; use prepare_request/2 for request-only changes"
-        end
+        {:ok, next} = call_hook(mod, hook, [acc, ext_ctx(ext, ctx)], legacy_hint: true)
+        next
       else
         acc
       end
@@ -381,7 +402,7 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :before_compact, 2) do
-        case mod.before_compact(req, mod_ctx) do
+        case call_hook(mod, :before_compact, [req, mod_ctx]) do
           :default -> {:cont, :default}
           {:compacted, summary, data} -> {:halt, {:compacted, summary, data}}
           :cancel -> {:halt, :cancel}
@@ -398,10 +419,8 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :before_request, 2) do
-        case mod.before_request(acc, mod_ctx) do
-          {:ok, next} -> next
-          other -> other
-        end
+        {:ok, next} = call_hook(mod, :before_request, [acc, mod_ctx])
+        next
       else
         acc
       end
@@ -414,7 +433,7 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :before_provider_request, 2) do
-        case mod.before_provider_request(acc, mod_ctx) do
+        case call_hook(mod, :before_provider_request, [acc, mod_ctx]) do
           {:ok, next} -> {:cont, {:ok, next}}
           {:abort, reason} -> {:halt, {:abort, reason}}
         end
@@ -430,10 +449,8 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :after_response, 2) do
-        case mod.after_response(acc, mod_ctx) do
-          {:ok, next} -> next
-          other -> other
-        end
+        {:ok, next} = call_hook(mod, :after_response, [acc, mod_ctx])
+        next
       else
         acc
       end
@@ -447,14 +464,14 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :before_tool, 3) do
-        case mod.before_tool(tool_name, cur_args, mod_ctx) do
+        case call_hook(mod, :before_tool, [tool_name, cur_args, mod_ctx]) do
           :allow ->
             {:cont, {:allow, cur_args, overwritten_keys}}
 
           {:mutate_input, new_args} ->
             {:cont, {:allow, new_args, overwritten_keys}}
 
-          {:overwrite, patch_map} when is_map(patch_map) ->
+          {:overwrite, patch_map} ->
             changed =
               patch_map
               |> Enum.filter(fn {k, v} -> Map.get(cur_args, k) != v end)
@@ -493,7 +510,9 @@ defmodule SuperPi.Extension do
         mod_ctx = ext_ctx(ext, ctx)
 
         if function_exported?(mod, :wrap_tool, 4) do
-          fn current_args -> mod.wrap_tool(tool_name, current_args, next_fn, mod_ctx) end
+          fn current_args ->
+            call_hook(mod, :wrap_tool, [tool_name, current_args, next_fn, mod_ctx])
+          end
         else
           next_fn
         end
@@ -508,10 +527,8 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :after_tool, 4) do
-        case mod.after_tool(tool_name, args, acc, mod_ctx) do
-          {:ok, next} -> next
-          other -> other
-        end
+        {:ok, next} = call_hook(mod, :after_tool, [tool_name, args, acc, mod_ctx])
+        next
       else
         acc
       end
@@ -524,7 +541,7 @@ defmodule SuperPi.Extension do
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :after_tools, 2) do
-        case mod.after_tools(results, mod_ctx) do
+        case call_hook(mod, :after_tools, [results, mod_ctx]) do
           :continue -> {:cont, :continue}
           other -> {:halt, other}
         end
@@ -534,13 +551,29 @@ defmodule SuperPi.Extension do
     end)
   end
 
+  @doc """
+  Tells every plugin that a turn parks to wait for child tasks (`on_yield/2`). The hooks only
+  observe: every plugin is called and the return value is ignored.
+  """
+  @spec run_on_yield([module() | {module(), keyword()}], map(), context()) :: :ok
+  def run_on_yield(extensions, info, ctx) do
+    for ext <- extensions do
+      {mod, _opts} = unpack_ext(ext)
+
+      if function_exported?(mod, :on_yield, 2),
+        do: call_hook(mod, :on_yield, [info, ext_ctx(ext, ctx)])
+    end
+
+    :ok
+  end
+
   def run_after_run(extensions, summary, ctx) do
     Enum.reduce_while(extensions, :accept, fn ext, :accept ->
       {mod, _opts} = unpack_ext(ext)
       mod_ctx = ext_ctx(ext, ctx)
 
       if function_exported?(mod, :after_run, 2) do
-        case mod.after_run(summary, mod_ctx) do
+        case call_hook(mod, :after_run, [summary, mod_ctx]) do
           :accept -> {:cont, :accept}
           {:continue, follow_up} -> {:halt, {:continue, follow_up}}
         end
@@ -549,4 +582,115 @@ defmodule SuperPi.Extension do
       end
     end)
   end
+
+  # --- Hook guard ---
+
+  # The single place that calls a hook. A plugin is code we do not control, so a raise, a throw, an
+  # exit and a return outside the callback type are one failure: a `Violation`. The runners then
+  # match only valid values, so an invalid return is never used as the new value.
+  defp call_hook(mod, hook, args, opts \\ []) do
+    case safe_apply(mod, hook, args) do
+      {:ok, value} ->
+        if valid_return?(hook, value),
+          do: value,
+          else: invalid_return!(mod, hook, length(args), value, opts)
+
+      {:error, reason} ->
+        violation!(mod, hook, reason)
+    end
+  end
+
+  defp safe_apply(mod, hook, args) do
+    {:ok, apply(mod, hook, args)}
+  rescue
+    # A violation of a plugin deeper in a `wrap_tool` chain is not the fault of the plugin around it.
+    e in Violation ->
+      reraise e, __STACKTRACE__
+
+    e ->
+      Logger.warning(Exception.format(:error, e, __STACKTRACE__))
+      {:error, "raised #{Exception.message(e)}"}
+  catch
+    :throw, value -> {:error, "threw #{inspect(value, limit: 5, printable_limit: 200)}"}
+    :exit, reason -> {:error, "exited with #{inspect(reason, limit: 5, printable_limit: 200)}"}
+  end
+
+  @spec invalid_return!(module(), atom(), non_neg_integer(), term(), keyword()) :: no_return()
+  defp invalid_return!(mod, hook, arity, value, opts) do
+    shown = inspect(value, limit: 5, printable_limit: 200)
+
+    # `before_agent_start` and `prepare_request` keep their migration message, which names the fix.
+    if opts[:legacy_hint] do
+      emit_violation(mod, hook, "returned #{shown}, expected #{expected(hook)}")
+
+      raise ArgumentError,
+            "#{inspect(mod)}.#{hook}/#{arity} must return #{expected(hook)}, got #{shown}; " <>
+              "use prepare_request/2 for request-only changes"
+    else
+      violation!(mod, hook, "returned #{shown}, expected #{expected(hook)}")
+    end
+  end
+
+  @spec violation!(module(), atom(), String.t()) :: no_return()
+  defp violation!(mod, hook, reason) do
+    emit_violation(mod, hook, reason)
+    raise Violation, module: mod, hook: hook, reason: reason
+  end
+
+  defp emit_violation(mod, hook, reason) do
+    :telemetry.execute([:super_pi, :extension, :violation], %{count: 1}, %{
+      module: mod,
+      hook: hook,
+      reason: reason
+    })
+  end
+
+  defp valid_return?(:on_input, v) when v in [:continue, :handled], do: true
+  defp valid_return?(:on_input, {:transform, text, media}), do: is_binary(text) and is_list(media)
+  defp valid_return?(:on_input, {:error, message}), do: is_binary(message)
+  defp valid_return?(:before_compact, v) when v in [:default, :cancel], do: true
+
+  defp valid_return?(:before_compact, {:compacted, summary, data}),
+    do: is_binary(summary) and is_map(data)
+
+  defp valid_return?(:before_provider_request, {:abort, _reason}), do: true
+  defp valid_return?(:before_tool, :allow), do: true
+  defp valid_return?(:before_tool, {:block, reason}), do: is_binary(reason)
+  defp valid_return?(:before_tool, {:mutate_input, args}), do: is_map(args)
+  defp valid_return?(:before_tool, {:overwrite, patch}), do: is_map(patch)
+  defp valid_return?(:wrap_tool, result), do: is_map(result)
+  defp valid_return?(:after_tools, v) when v in [:continue, :terminate], do: true
+  defp valid_return?(:after_tools, {:steer, message}), do: is_binary(message)
+  defp valid_return?(:after_tools, {:handoff, agent}), do: is_map(agent)
+  defp valid_return?(:on_yield, v), do: v == :ok
+  defp valid_return?(:after_run, :accept), do: true
+  defp valid_return?(:after_run, {:continue, prompt}), do: is_binary(prompt)
+
+  defp valid_return?(hook, {:ok, value})
+       when hook in [
+              :before_agent_start,
+              :prepare_request,
+              :before_request,
+              :before_provider_request,
+              :after_response,
+              :after_tool
+            ],
+       do: is_map(value)
+
+  defp valid_return?(_hook, _value), do: false
+
+  defp expected(:on_input),
+    do: ":continue, {:transform, text, media}, :handled or {:error, message}"
+
+  defp expected(:before_compact), do: ":default, {:compacted, summary, map} or :cancel"
+  defp expected(:before_provider_request), do: "{:ok, map} or {:abort, reason}"
+
+  defp expected(:before_tool),
+    do: ":allow, {:block, reason}, {:mutate_input, map} or {:overwrite, map}"
+
+  defp expected(:wrap_tool), do: "a map"
+  defp expected(:after_tools), do: ":continue, {:steer, text}, {:handoff, map} or :terminate"
+  defp expected(:on_yield), do: ":ok"
+  defp expected(:after_run), do: ":accept or {:continue, prompt}"
+  defp expected(_hook), do: "{:ok, map}"
 end

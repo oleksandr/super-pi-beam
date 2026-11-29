@@ -632,6 +632,9 @@ defmodule SuperPi.MCP.Server do
       {:allow_overwritten, final_args, _keys} -> {{:ok, final_args}, state}
       {:block, reason} -> {{:blocked, reason}, state}
     end
+  rescue
+    # A faulty plugin blocks the call, never the connection.
+    e in SuperPi.Extension.Violation -> {{:blocked, Exception.message(e)}, state}
   end
 
   # One conversation per MCP connection holds the permission policy for direct tool calls.
