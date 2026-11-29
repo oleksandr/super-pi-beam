@@ -3,48 +3,30 @@ defmodule SuperPi.TelemetryTest do
   use SuperPi.DataCase, async: false
   import Plug.Test
   import Plug.Conn
-  require Record
-
   alias SuperPi.Conversation.Machine
   alias SuperPi.Durable.Storage
   alias SuperPi.Gateway.Router
   alias SuperPi.TestSupport.Faults
-
-  Record.defrecord(:span, Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl"))
-
-  Record.defrecord(
-    :status,
-    Record.extract(:status, from_lib: "opentelemetry_api/include/opentelemetry.hrl")
-  )
+  alias SuperPi.Testing.Spans
+  alias SuperPi.Testing.Wait
 
   setup do
-    :otel_simple_processor.set_exporter(:otel_exporter_pid, self())
+    Spans.collect()
     :ok
   end
 
-  # Collects every exported span until none arrives for `quiet` ms.
-  defp spans(quiet \\ 300) do
-    receive do
-      {:span, s} -> [s | spans(quiet)]
-    after
-      quiet -> []
-    end
+  # Waits for the spans that a test needs, then adds any that arrived with them. A child span ends
+  # before its parent, so when the parent is in `expected` the children are in the mailbox too.
+  defp spans(expected) do
+    Spans.await(expected) ++ Spans.drain()
   end
 
-  defp name(s), do: span(s, :name)
-  defp attrs(s), do: s |> span(:attributes) |> :otel_attributes.map()
-  defp by_name(spans, prefix), do: Enum.filter(spans, &String.starts_with?(name(&1), prefix))
-
-  defp status_code(s) do
-    case span(s, :status) do
-      :undefined -> :unset
-      st -> status(st, :code)
-    end
-  end
-
-  defp parent(s), do: span(s, :parent_span_id)
-  defp id(s), do: span(s, :span_id)
-  defp trace(s), do: span(s, :trace_id)
+  defp attrs(s), do: Spans.attributes(s)
+  defp by_name(spans, prefix), do: Spans.by_name(spans, prefix)
+  defp status_code(s), do: Spans.status_code(s)
+  defp parent(s), do: Spans.parent_id(s)
+  defp id(s), do: Spans.id(s)
+  defp trace(s), do: Spans.trace_id(s)
 
   defp usage_msg(text, in_tok, out_tok),
     do:
@@ -85,7 +67,7 @@ defmodule SuperPi.TelemetryTest do
       end
 
       {conv, {:ok, _}} = run_turn(responder, tool_executor: &Faults.plain_tool_executor/3)
-      all = spans()
+      all = spans(["super_pi.turn", "chat ", "chat ", "execute_tool read"])
 
       [turn] = by_name(all, "super_pi.turn")
       llm = by_name(all, "chat test-model")
@@ -111,7 +93,7 @@ defmodule SuperPi.TelemetryTest do
 
     test "a failing provider call marks the provider span and the turn as errors" do
       {_conv, {:error, _}} = run_turn(fn _p, _c -> {:error, "provider down"} end)
-      all = spans()
+      all = spans(["super_pi.turn", "chat "])
 
       [turn] = by_name(all, "super_pi.turn")
       assert status_code(turn) == :error
@@ -131,7 +113,7 @@ defmodule SuperPi.TelemetryTest do
       failing = fn _name, _args, _ctx -> %{"output" => "nope", "is_error" => true} end
       {_conv, {:ok, _}} = run_turn(responder, tool_executor: failing)
 
-      [tool] = spans() |> by_name("execute_tool read")
+      [tool] = ["execute_tool read"] |> spans() |> by_name("execute_tool read")
       assert attrs(tool)["super_pi.tool.error"] == true
       assert status_code(tool) == :error
     end
@@ -147,7 +129,7 @@ defmodule SuperPi.TelemetryTest do
       end
 
       run_turn(responder, tool_executor: &Faults.plain_tool_executor/3)
-      dump = spans() |> Enum.map(&inspect(attrs(&1))) |> Enum.join()
+      dump = spans(["super_pi.turn"]) |> Enum.map(&inspect(attrs(&1))) |> Enum.join()
 
       for secret <- ["my secret prompt text", "super-secret-path", "super secret answer"] do
         refute dump =~ secret
@@ -167,7 +149,7 @@ defmodule SuperPi.TelemetryTest do
       {:ok, _} = Machine.submit(pid, "one", timeout: 10_000)
       {:ok, _} = Machine.submit(pid, "two", timeout: 10_000)
 
-      turns = spans() |> by_name("super_pi.turn")
+      turns = ["super_pi.turn", "super_pi.turn"] |> spans() |> by_name("super_pi.turn")
       assert length(turns) == 2
       assert length(Enum.uniq_by(turns, &id/1)) == 2
     end
@@ -194,7 +176,7 @@ defmodule SuperPi.TelemetryTest do
     test "the request span is the parent of the turn span" do
       conn = post_chat()
       assert conn.status == 200
-      all = spans(500)
+      all = spans(["super_pi.gateway.request", "super_pi.turn"])
 
       [request] =
         by_name(all, "super_pi.gateway.request")
@@ -212,14 +194,17 @@ defmodule SuperPi.TelemetryTest do
       on_exit(fn -> Application.delete_env(:super_pi, :gateway_tokens) end)
 
       assert conn(:get, "/v1/models") |> Router.call(@opts) |> Map.fetch!(:status) == 401
-      [request] = spans() |> by_name("super_pi.gateway.request")
+      [request] = ["super_pi.gateway.request"] |> spans() |> by_name("super_pi.gateway.request")
       assert attrs(request)["http.response.status_code"] == 401
     end
   end
 
   describe "metrics" do
     test "a turn is counted with its tokens and duration" do
+      Wait.attach_telemetry([:super_pi, :turn, :stop])
       run_turn(fn _p, _c -> {:ok, usage_msg("ok", 7, 2)} end)
+      # The turn ends after submit returns. The counter is final once the stop event is out.
+      Wait.await_event({:telemetry, [:super_pi, :turn, :stop]})
 
       text = SuperPi.Telemetry.scrape()
       assert text =~ ~r/super_pi_turn_total\{status="ok"\} \d+/

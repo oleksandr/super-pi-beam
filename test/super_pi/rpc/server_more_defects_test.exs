@@ -13,6 +13,7 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
   alias SuperPi.Durable.{Doc, Storage}
   alias SuperPi.RPC.Server
   alias SuperPi.TestSupport.Faults
+  alias SuperPi.Testing.Events
 
   defp request(id, method, params) do
     Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params})
@@ -149,14 +150,14 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
     test "an async submit whose machine dies broadcasts turn_error" do
       conv_id = 424_244
       start_fake_machine(conv_id, :die)
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv_id}")
+      events = Events.capture(conv_id)
 
       {reply, _, _} =
         handle("session.submit", %{"conversation_id" => conv_id, "text" => "hi", "async" => true})
 
       assert reply["result"]["status"] == "accepted"
 
-      assert_receive {:conversation_event, ^conv_id, %{"type" => "turn_error"}}, 1_000
+      Events.await_sequence(events, ["turn_error"], timeout: 1_000)
     end
   end
 
@@ -171,7 +172,7 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
           llm_responder: Faults.blocking_responder(self(), "finished")
         )
 
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv.id}")
+      events = Events.capture(conv.id)
 
       {_reply, _, _} =
         handle("session.submit", %{
@@ -184,12 +185,12 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
       on_exit(fn -> if Process.alive?(responder), do: send(responder, :release) end)
 
       {_reply, _, _} = handle("session.cancel", %{"conversation_id" => conv.id})
-      assert_receive {:conversation_event, _, %{"type" => "turn_cancelled"}}, 1_000
+      Events.await_sequence(events, ["turn_cancelled"], timeout: 1_000)
 
       # The machine is idle again: the turn did not keep running.
-      assert_receive {:conversation_event, _, %{"type" => "state_changed", "status" => "idle"}},
-                     1_000,
-                     "the turn kept running after session.cancel"
+      Events.await_sequence(events, [%{"type" => "state_changed", "status" => "idle"}],
+        timeout: 1_000
+      )
 
       assert Process.alive?(machine)
     end

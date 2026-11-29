@@ -7,6 +7,8 @@ defmodule SuperPi.EventTest do
   alias SuperPi.Event
   alias SuperPi.Event.Renderer
   alias SuperPi.TestSupport.Faults
+  alias SuperPi.Testing.Events
+  alias SuperPi.Testing.Wait
 
   describe "wire form" do
     test "keeps the payload at the top level and adds v and turn_id" do
@@ -98,22 +100,11 @@ defmodule SuperPi.EventTest do
   describe "the machine publishes the turn" do
     setup do
       conv = Storage.create_conversation!()
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv.id}")
-      {:ok, conv: conv}
-    end
-
-    defp types_until(conv_id, terminal, acc \\ []) do
-      receive do
-        {:conversation_event, ^conv_id, %{"type" => type} = ev} ->
-          acc = acc ++ [ev]
-          if type in terminal, do: acc, else: types_until(conv_id, terminal, acc)
-      after
-        2_000 -> flunk("no terminal event, got #{inspect(Enum.map(acc, & &1["type"]))}")
-      end
+      {:ok, conv: conv, events: Events.capture(conv.id)}
     end
 
     test "turn_started, message_completed, usage_updated and turn_completed, all with the turn id",
-         %{conv: conv} do
+         %{conv: conv, events: events} do
       {:ok, pid} =
         Machine.start_link(
           conversation_id: conv.id,
@@ -122,33 +113,32 @@ defmodule SuperPi.EventTest do
 
       {:ok, _} = Machine.submit(pid, "hi", timeout: 3_000)
 
-      events = types_until(conv.id, ["turn_completed"])
-      types = Enum.map(events, & &1["type"])
+      log = Events.await_sequence(events, ["turn_completed"])
 
-      assert hd(
-               Enum.filter(
-                 types,
-                 &(&1 in ["turn_started", "message_completed", "turn_completed"])
-               )
-             ) == "turn_started"
+      Events.assert_sequence(events, [
+        "turn_started",
+        :...,
+        "usage_updated",
+        :...,
+        %{"type" => "message_completed", "role" => "assistant"},
+        :...,
+        "turn_completed"
+      ])
 
-      assert "message_completed" in types
-      assert List.last(types) == "turn_completed"
+      assert Events.check_grammar(log) == []
 
-      turn_id = Enum.find(events, &(&1["type"] == "turn_started"))["turn_id"]
+      turn_id = Enum.find(log, &(&1["type"] == "turn_started"))["turn_id"]
       assert is_integer(turn_id)
 
-      assert Enum.find(events, &(&1["type"] == "turn_completed"))
+      assert Enum.find(log, &(&1["type"] == "turn_completed"))
              |> Map.take(["turn_id", "stop_reason", "v"]) == %{
                "turn_id" => turn_id,
                "stop_reason" => "end_turn",
                "v" => 1
              }
-
-      assert Enum.find(events, &(&1["type"] == "message_completed"))["role"] == "assistant"
     end
 
-    test "a failing responder ends in turn_error", %{conv: conv} do
+    test "a failing responder ends in turn_error", %{conv: conv, events: events} do
       {:ok, pid} =
         Machine.start_link(
           conversation_id: conv.id,
@@ -156,11 +146,14 @@ defmodule SuperPi.EventTest do
         )
 
       assert {:error, _} = Machine.submit(pid, "hi", timeout: 3_000)
-      assert %{"error" => error} = types_until(conv.id, ["turn_error"]) |> List.last()
+
+      log = Events.await_sequence(events, ["turn_error"])
+      assert %{"error" => error} = List.last(log)
       assert error =~ "provider down"
+      assert Events.check_grammar(log) == []
     end
 
-    test "a cancelled turn ends in turn_cancelled, once", %{conv: conv} do
+    test "a cancelled turn ends in turn_cancelled, once", %{conv: conv, events: events} do
       {:ok, pid} =
         Machine.start_link(
           conversation_id: conv.id,
@@ -168,20 +161,29 @@ defmodule SuperPi.EventTest do
         )
 
       task = Task.async(fn -> Machine.submit(pid, "hi", timeout: 3_000) end)
-      assert_receive {:responder_started, responder}
+      assert_receive {:responder_started, responder}, 5_000
       on_exit(fn -> if Process.alive?(responder), do: send(responder, :release) end)
       Machine.cancel(pid)
       Task.await(task)
 
-      assert %{"type" => "turn_cancelled"} =
-               types_until(conv.id, ["turn_cancelled"]) |> List.last()
+      log = Events.await_sequence(events, ["turn_cancelled"])
+      Wait.await_state(pid, :idle)
 
-      refute_receive {:conversation_event, _, %{"type" => "turn_cancelled"}}, 200
-      refute_receive {:conversation_event, _, %{"type" => "turn_completed"}}, 10
-      refute_receive {:conversation_event, _, %{"type" => "turn_error"}}, 10
+      # The grammar allows one terminal event per turn, so it also rules out a completed or
+      # failed event after the cancel. The log is read after the machine is idle.
+      assert Events.check_grammar(events) == []
+
+      assert Events.types(events)
+             |> Enum.filter(&(&1 in ~w(turn_cancelled turn_completed turn_error))) ==
+               ["turn_cancelled"]
+
+      assert List.last(log)["type"] == "turn_cancelled"
     end
 
-    test "a tool call publishes started and completed with the same tool call id", %{conv: conv} do
+    test "a tool call publishes started and completed with the same tool call id", %{
+      conv: conv,
+      events: events
+    } do
       {:ok, pid} =
         Machine.start_link(
           conversation_id: conv.id,
@@ -190,20 +192,23 @@ defmodule SuperPi.EventTest do
         )
 
       {:ok, _} = Machine.submit(pid, "go", timeout: 3_000)
-      events = types_until(conv.id, ["turn_completed"])
-      started = Enum.find(events, &(&1["type"] == "tool_started"))
-      completed = Enum.find(events, &(&1["type"] == "tool_completed"))
+      log = Events.await_sequence(events, ["turn_completed"])
+      started = Enum.find(log, &(&1["type"] == "tool_started"))
+      completed = Enum.find(log, &(&1["type"] == "tool_completed"))
       assert started["tool_call_id"] == completed["tool_call_id"]
       assert started["turn_id"] == completed["turn_id"]
+      assert Events.check_grammar(log) == []
     end
 
     test "a settings change publishes mode_changed, and a todo publishes plan_updated", %{
-      conv: conv
+      conv: conv,
+      events: events
     } do
       Storage.configure_agent!(conv.id, %{"executionMode" => "plan", "maxExecutionMode" => "plan"})
 
-      assert_receive {:conversation_event, _,
-                      %{"type" => "mode_changed", "mode" => "plan", "max_mode" => "plan"}}
+      Events.assert_sequence(events, [
+        %{"type" => "mode_changed", "mode" => "plan", "max_mode" => "plan"}
+      ])
 
       SuperPi.Plugins.Todo.wrap_tool(
         "todo",
@@ -212,11 +217,14 @@ defmodule SuperPi.EventTest do
         %{conversation_id: conv.id}
       )
 
-      assert_receive {:conversation_event, _,
-                      %{
-                        "type" => "plan_updated",
-                        "entries" => [%{"text" => "a", "completed" => false}]
-                      }}
+      Events.assert_sequence(events, [
+        "mode_changed",
+        :...,
+        %{
+          "type" => "plan_updated",
+          "entries" => &match?([%{"text" => "a", "completed" => false}], &1)
+        }
+      ])
     end
   end
 
