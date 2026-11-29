@@ -1,14 +1,18 @@
 defmodule SuperPi.GatewaySessionsTest do
   @moduledoc "The session-id to conversation map is stored (Task 47)."
+
   use SuperPi.DataCase, async: false
 
   import Ecto.Query
 
   alias SuperPi.Durable.Schemas.Conversation
+
   alias SuperPi.Durable.Storage
+
   alias SuperPi.Gateway.Sessions
 
   defp conversations, do: Repo.one(from(c in Conversation, select: count(c.id)))
+
   defp make, do: fn -> Storage.create_conversation!() end
 
   test "a session id maps to the same conversation, per principal" do
@@ -68,5 +72,53 @@ defmodule SuperPi.GatewaySessionsTest do
     {conv, true} = Sessions.fetch_or_create("alice", "gone", make())
     Repo.delete_all(from(c in Conversation, where: c.id == ^conv))
     assert Sessions.lookup("alice", "gone") == nil
+  end
+
+  defp put_env(key, value) do
+    old = Application.fetch_env(:super_pi, key)
+    Application.put_env(:super_pi, key, value)
+
+    on_exit(fn ->
+      case old do
+        {:ok, v} -> Application.put_env(:super_pi, key, v)
+        :error -> Application.delete_env(:super_pi, key)
+      end
+    end)
+  end
+
+  describe "session table" do
+    @opts SuperPi.Gateway.Router.init([])
+
+    defp chat_session(sid) do
+      body = %{
+        "model" => "super-pi-workspace",
+        "messages" => [%{"role" => "user", "content" => "hi"}]
+      }
+
+      Plug.Test.conn(:post, "/v1/chat/completions", Jason.encode!(body))
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("x-session-id", sid)
+      |> SuperPi.Gateway.Router.call(@opts)
+    end
+
+    test "the session table is bounded" do
+      put_env(:gateway_session_limit, 3)
+
+      for i <- 1..6,
+          do:
+            assert(
+              chat_session("bounded-#{i}-#{System.unique_integer([:positive])}").status == 200
+            )
+
+      assert SuperPi.Gateway.Sessions.count() == 3
+    end
+
+    test "a session id keeps its conversation" do
+      sid = "keep-#{System.unique_integer([:positive])}"
+      chat_session(sid)
+      first = SuperPi.Gateway.Sessions.lookup(SuperPi.Auth.anonymous(), sid)
+      chat_session(sid)
+      assert SuperPi.Gateway.Sessions.lookup(SuperPi.Auth.anonymous(), sid) == first
+    end
   end
 end

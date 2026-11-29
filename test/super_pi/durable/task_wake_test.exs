@@ -1,10 +1,15 @@
 defmodule SuperPi.Durable.TaskWakeTest do
   @moduledoc "A parent that waits on its children is woken, announced, cancelled and recovered (non-blocking delegation)."
+
   use SuperPi.DataCase, async: false
 
   alias SuperPi.Conversation.Locator
   alias SuperPi.Durable.{Storage, TaskEngine}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
+
+  use Oban.Testing, repo: SuperPi.Repo.active_repo()
+
+  alias SuperPi.Workers.GenerationWakeWorker
 
   defp setup_family(policy \\ "all_settled", count \\ 2) do
     conv = Storage.create_conversation!()
@@ -120,6 +125,34 @@ defmodule SuperPi.Durable.TaskWakeTest do
       Repo.update!(Ecto.Changeset.change(a, status: "failed"))
       TaskEngine.reconcile_on_open!(conv.id)
       assert status(parent.id) == "pending"
+    end
+  end
+
+  defp running_task(conv, opts \\ []) do
+    {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation", %{}, opts)
+    {:ok, task} = TaskEngine.start_task(task.id)
+    task
+  end
+
+  describe "stale wake jobs" do
+    test "an old wake job does not wake a task that re-slept with a later deadline" do
+      conv = Storage.create_conversation!()
+      task = running_task(conv)
+
+      early = DateTime.add(DateTime.utc_now(), 30, :second)
+      {:ok, _} = TaskEngine.sleep_until(task.id, early)
+      [old_job] = all_enqueued(worker: GenerationWakeWorker)
+
+      {:ok, _} = TaskEngine.wake_sleeping_task(task.id)
+      {:ok, _} = TaskEngine.start_task(task.id)
+      late = DateTime.add(DateTime.utc_now(), 3600, :second)
+      {:ok, sleeping} = TaskEngine.sleep_until(task.id, late)
+      assert sleeping.status == "sleeping"
+
+      perform_job(GenerationWakeWorker, old_job.args)
+
+      assert Repo.get!(TaskSchema, task.id).status == "sleeping",
+             "stale job for the earlier deadline woke the task before its new deadline"
     end
   end
 end

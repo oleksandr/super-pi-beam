@@ -5,22 +5,35 @@ defmodule SuperPi.SubagentTest do
   Oban runs in `testing: :manual`, so a test runs the children with `drain/0`. The child machines
   get their `llm_responder` from `config :super_pi, :subagent_machine_opts`.
   """
+
   use SuperPi.DataCase, async: false
 
   # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
   @moduletag :invariants
 
   import Ecto.Query
+
   import SuperPi.Testing.Wait, only: [eventually: 1]
 
   alias SuperPi.Auth
+
   alias SuperPi.Conversation.{Locator, Machine}
+
   alias SuperPi.Durable.{Context, Doc, Storage, TaskEngine}
+
   alias SuperPi.Durable.Schemas.Conversation
+
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
+
   alias SuperPi.Plugins.Subagent
+
   alias SuperPi.TestSupport.Faults
+
   alias SuperPi.Testing.Wait
+
+  import Ecto.Query
+
+  alias SuperPi.MCP.Manager
 
   defp parent!(agent \\ %{}) do
     base = %{
@@ -90,6 +103,7 @@ defmodule SuperPi.SubagentTest do
     do: Repo.all(from(t in TaskSchema, where: t.kind == "pi.subagent", order_by: t.id))
 
   defp task_status(id), do: Repo.get!(TaskSchema, id).status
+
   defp children(res), do: res["structured_output"]["subagents"]
 
   defp registered_machines,
@@ -896,6 +910,139 @@ defmodule SuperPi.SubagentTest do
       # Nobody waits for this machine, so it stops itself.
       eventually(fn -> not Process.alive?(pid) end)
       assert task_status(task.id) == "pending"
+    end
+  end
+
+  describe "Subagent failure reporting" do
+    test "a child that fails is reported as failed, never as a success" do
+      Application.put_env(:super_pi, :subagent_machine_opts,
+        llm_responder: fn _p, _c -> {:error, "provider down"} end
+      )
+
+      on_exit(fn -> Application.delete_env(:super_pi, :subagent_machine_opts) end)
+
+      conv = SuperPi.Durable.Storage.create_conversation!()
+      {:ok, task} = SuperPi.Durable.TaskEngine.create_task(conv.id, "pi.generation")
+      {:ok, running} = SuperPi.Durable.TaskEngine.start_task(task.id)
+
+      res =
+        Subagent.wrap_tool(
+          "delegate_subagent",
+          %{"role" => "reviewer", "prompt" => "audit the repo"},
+          fn _ -> %{} end,
+          %{
+            conversation_id: conv.id,
+            active_task_id: running.id
+          }
+        )
+
+      assert [%{"task_id" => task_id}] = res["structured_output"]["subagents"]
+      Oban.drain_queue(queue: :subagents)
+
+      child = SuperPi.Durable.TaskEngine.get_task(task_id)
+      assert child.status == "failed"
+      assert child.result["error"] =~ "provider down"
+    end
+  end
+
+  @script Path.expand("../support/fake_mcp_server.exs", __DIR__)
+
+  defp put_env(key, value) do
+    old = Application.fetch_env(:super_pi, key)
+    Application.put_env(:super_pi, key, value)
+
+    on_exit(fn ->
+      case old do
+        {:ok, v} -> Application.put_env(:super_pi, key, v)
+        :error -> Application.delete_env(:super_pi, key)
+      end
+    end)
+  end
+
+  describe "stuck subagent" do
+    test "a child stuck outside its deadline is failed, and the parent turn is not left waiting" do
+      dir = Path.join(System.tmp_dir!(), "rd_sub_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      put_env(:mcp_startup_timeout_ms, 4_000)
+      put_env(:mcp_clients, true)
+      on_exit(&Manager.stop_all/0)
+
+      File.write!(
+        Path.join(dir, "mcp_config.json"),
+        Jason.encode!(%{
+          "mcpServers" => %{
+            "stuck" => %{
+              "command" => "elixir",
+              "args" => [@script],
+              "env" => %{"FAKE_MCP_MODE" => "hang"}
+            }
+          }
+        })
+      )
+
+      parent =
+        Storage.create_conversation!(
+          agent: %{"model" => "m", "executionMode" => "accept-edits", "globalConfigDir" => dir}
+        )
+
+      {:ok, task} = TaskEngine.create_task(parent.id, "pi.generation")
+      {:ok, running} = TaskEngine.start_task(task.id)
+
+      res =
+        Subagent.wrap_tool(
+          "delegate_subagent",
+          %{"role" => "scout", "prompt" => "x", "timeout_ms" => 200},
+          fn _ -> %{} end,
+          %{conversation_id: parent.id, active_task_id: running.id}
+        )
+
+      assert [%{"status" => "started"}] = res["structured_output"]["subagents"]
+      assert TaskEngine.get_task(running.id).status == "waiting"
+
+      # The child's machine hangs while it starts its MCP servers, so it never answers.
+      Oban.drain_queue(queue: :subagents)
+
+      assert [%{status: "failed"}] =
+               Repo.all(from(t in TaskSchema, where: t.kind == "pi.subagent"))
+
+      # The failure woke the parent, and no live child holds it in `completing`.
+      assert TaskEngine.get_task(running.id).status == "pending"
+      {:ok, _} = TaskEngine.start_task(running.id)
+      assert {:ok, %{status: "completed"}} = TaskEngine.complete_task(running.id, %{})
+    end
+  end
+
+  describe "subagent timeout cap" do
+    test "the model cannot raise the timeout above the configured limit" do
+      put_env(:subagent_timeout_ms, 300)
+
+      put_env(:subagent_machine_opts,
+        llm_responder: fn _p, _c -> SuperPi.Testing.Wait.hang() end
+      )
+
+      parent = Storage.create_conversation!(agent: %{"model" => "m"})
+      {:ok, task} = TaskEngine.create_task(parent.id, "pi.generation")
+      {:ok, running} = TaskEngine.start_task(task.id)
+
+      res =
+        Subagent.wrap_tool(
+          "delegate_subagent",
+          %{"role" => "scout", "prompt" => "x", "timeout_ms" => 1_000_000},
+          fn _ -> %{} end,
+          %{
+            conversation_id: parent.id,
+            active_task_id: running.id
+          }
+        )
+
+      assert [%{"task_id" => task_id}] = res["structured_output"]["subagents"]
+      {micros, _} = :timer.tc(fn -> Oban.drain_queue(queue: :subagents) end)
+
+      child = TaskEngine.get_task(task_id)
+      assert child.status == "failed"
+      assert child.result["error"] =~ "timed out"
+      assert div(micros, 1000) < 2_500
     end
   end
 end

@@ -2,9 +2,16 @@ defmodule SuperPi.GatewayTest do
   use SuperPi.DataCase, async: false
 
   import Plug.Conn
+
   import Plug.Test
 
   alias SuperPi.Gateway.Router
+
+  alias SuperPi.AI.Providers.Anthropic
+
+  alias SuperPi.AI.Providers.OpenAI
+
+  alias SuperPi.Durable.Context
 
   @opts Router.init([])
 
@@ -329,5 +336,71 @@ defmodule SuperPi.GatewayTest do
     assert_received {:tool_called, "read", %{"path" => "a"}}
     body = Jason.decode!(conn.resp_body)
     assert hd(body["choices"])["message"]["content"] =~ "gateway done"
+  end
+
+  describe "the gateway stores OpenAI tool call arguments as a map" do
+    setup do
+      Process.flag(:trap_exit, true)
+      :ok
+    end
+
+    import Plug.Conn
+    import Plug.Test
+
+    defp chat(messages) do
+      body = %{"model" => "super-pi-agent", "stream" => false, "messages" => messages}
+
+      conn(:post, "/v1/chat/completions", Jason.encode!(body))
+      |> put_req_header("content-type", "application/json")
+      |> SuperPi.Gateway.Router.call(SuperPi.Gateway.Router.init([]))
+    end
+
+    defp history(arguments) do
+      [
+        %{"role" => "user", "content" => "read mix.exs"},
+        %{
+          "role" => "assistant",
+          "content" => nil,
+          "tool_calls" => [
+            %{
+              "id" => "call_1",
+              "type" => "function",
+              "function" => %{"name" => "read", "arguments" => arguments}
+            }
+          ]
+        },
+        %{"role" => "tool", "tool_call_id" => "call_1", "content" => "defmodule X"},
+        %{"role" => "user", "content" => "thanks"}
+      ]
+    end
+
+    test "seeded arguments are decoded, so both providers get one JSON object" do
+      SuperPi.Tools.ensure_catalog_ets!()
+      conn = chat(history(~s({"path":"mix.exs"})))
+      assert conn.status == 200
+
+      conv_id = Repo.one(from(c in SuperPi.Durable.Schemas.Conversation, select: max(c.id)))
+      messages = Context.derive(conv_id).messages
+
+      assert [%{"type" => "tool_call", "arguments" => %{"path" => "mix.exs"}}] =
+               Enum.find_value(messages, &(&1["role"] == "assistant" && &1["content"]))
+
+      anthropic = Anthropic.build_body(%{model: "m", messages: messages})["messages"]
+
+      assert %{"type" => "tool_use", "input" => %{"path" => "mix.exs"}} =
+               anthropic |> Enum.at(1) |> Map.get("content") |> List.last()
+
+      openai = OpenAI.build_body(%{model: "m", messages: messages})["messages"]
+      [%{"function" => %{"arguments" => encoded}}] = Enum.find_value(openai, & &1["tool_calls"])
+      assert Jason.decode!(encoded) == %{"path" => "mix.exs"}
+    end
+
+    test "arguments that are not a JSON object are refused with 400 naming the tool call" do
+      conn = chat(history(~s({"path":)))
+      assert conn.status == 400
+      body = Jason.decode!(conn.resp_body)
+      assert body["error"]["code"] == "invalid_tool_call_arguments"
+      assert body["error"]["message"] =~ "call_1"
+    end
   end
 end

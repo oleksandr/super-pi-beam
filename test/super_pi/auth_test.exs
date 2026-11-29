@@ -1,12 +1,19 @@
 defmodule SuperPi.AuthTest do
   @moduledoc "Authentication and conversation ownership for Gateway, RPC and MCP (doc 24 P1)."
+
   use SuperPi.DataCase, async: false
+
   import Plug.Test
+
   import Plug.Conn
 
   alias SuperPi.Auth
+
   alias SuperPi.Gateway.Router
+
   alias SuperPi.RPC.Server, as: RPC
+
+  alias SuperPi.Durable.Storage
 
   @opts Router.init([])
 
@@ -321,6 +328,36 @@ defmodule SuperPi.AuthTest do
       {_, state} = call_tool("ls", %{"path" => "."})
       {_, state2} = call_tool("ls", %{"path" => "."}, state)
       assert state.tool_session.conversation_id == state2.tool_session.conversation_id
+    end
+  end
+
+  defp put_env(key, value) do
+    old = Application.fetch_env(:super_pi, key)
+    Application.put_env(:super_pi, key, value)
+
+    on_exit(fn ->
+      case old do
+        {:ok, v} -> Application.put_env(:super_pi, key, v)
+        :error -> Application.delete_env(:super_pi, key)
+      end
+    end)
+  end
+
+  describe "gateway token names" do
+    test "the token name anonymous is reserved" do
+      put_env(:gateway_tokens, anonymous: "tok")
+      assert_raise ArgumentError, ~r/reserved/, fn -> Auth.tokens() end
+    end
+  end
+
+  describe "conversation ownership at creation" do
+    test "a conversation is created owned, in one commit" do
+      conv = Storage.create_conversation!(owner: "alice")
+      assert Auth.owner(conv.id) == "alice"
+
+      entry = Storage.append_entry!(conv.id, "pi.message", %{"role" => "user", "content" => "x"})
+      fork = Storage.fork_conversation!(conv.id, entry.id, owner: "bob")
+      assert Auth.owner(fork.id) == "bob"
     end
   end
 end

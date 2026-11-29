@@ -3,6 +3,11 @@ defmodule SuperPi.Durable.StorageTest do
   use ExUnitProperties
 
   alias SuperPi.Durable.{DeferredFlusher, Doc, Storage}
+  alias SuperPi.Durable.TaskEngine
+  alias SuperPi.Durable.Schemas.Conversation
+  alias SuperPi.Durable.Schemas.Document
+  alias SuperPi.Durable.Schemas.DocumentRevision
+  alias SuperPi.Durable.Schemas.Entry
 
   describe "root conversation and 5 built-in documents" do
     test "lazily creates root conversation (id=1) with built-in documents" do
@@ -229,6 +234,198 @@ defmodule SuperPi.Durable.StorageTest do
 
         :ets.delete_all_objects(:super_pi_doc_cache)
         assert Doc.snapshot("conversation", conv.id, "pi.live") == expected_last
+      end
+    end
+  end
+
+  describe "seq allocation" do
+    test "transition_task allocates a distinct updated_seq per transition" do
+      conv = Storage.create_conversation!()
+      {:ok, a} = TaskEngine.create_task(conv.id, "pi.generation")
+      {:ok, b} = TaskEngine.create_task(conv.id, "pi.generation")
+
+      {:ok, a_running} = TaskEngine.start_task(a.id)
+      {:ok, b_running} = TaskEngine.start_task(b.id)
+
+      refute a_running.updated_seq == b_running.updated_seq,
+             "two transitions share updated_seq #{a_running.updated_seq}"
+    end
+
+    test "next_seq! never returns a value already used as a task updated_seq" do
+      conv = Storage.create_conversation!()
+      {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation")
+      {:ok, running} = TaskEngine.start_task(task.id)
+
+      assert Storage.next_seq!() > running.updated_seq,
+             "transition_task used current_seq + 1 without incrementing the counter"
+    end
+
+    test "the migration seeds the global_seq row" do
+      %{rows: [[count]]} =
+        Repo.query!("SELECT count(*) FROM record_ids WHERE name = 'global_seq'")
+
+      assert count == 1,
+             "next_seq! relies on an INSERT-on-first-use fallback that races on Postgres"
+    end
+  end
+
+  # Runs `fun`; returns {:ok, value} or {:raised, exception}.
+  defp attempt(fun) do
+    {:ok, fun.()}
+  rescue
+    e -> {:raised, e}
+  end
+
+  # Returns :accepted or :rejected for a DB write that a constraint should reject.
+  defp insert_outcome(fun) do
+    fun.()
+    :accepted
+  rescue
+    _ -> :rejected
+  end
+
+  defp config_dir, do: Path.expand("../../../config", __DIR__)
+
+  describe "schema constraints" do
+    # These tests insert rows with seqs that the counter never issued.
+    @describetag invariants: false
+
+    defp new_doc!(attrs \\ %{}) do
+      %Document{}
+      |> Document.changeset(
+        Map.merge(
+          %{
+            kind: "k.unique",
+            key: "",
+            scope_kind: "conversation",
+            scope_id: 77,
+            history_policy: "latest",
+            fork_policy: "initial",
+            created_seq: 1
+          },
+          attrs
+        )
+      )
+      |> Repo.insert!()
+    end
+
+    test "two active documents with the same (scope_kind, scope_id, kind, key) are rejected" do
+      new_doc!()
+      assert :rejected == insert_outcome(fn -> new_doc!() end)
+    end
+
+    test "two revisions of one document with the same seq are rejected" do
+      doc = new_doc!()
+
+      rev = fn ->
+        %DocumentRevision{}
+        |> DocumentRevision.changeset(%{
+          document_id: doc.id,
+          seq: 5,
+          version: 1,
+          is_checkpoint_base: true,
+          value: %{}
+        })
+        |> Repo.insert!()
+      end
+
+      rev.()
+      assert :rejected == insert_outcome(rev)
+    end
+
+    test "two entries of one conversation with the same seq are rejected" do
+      conv = Storage.create_conversation!()
+
+      entry = fn ->
+        %Entry{}
+        |> Entry.changeset(%{conversation_id: conv.id, seq: 9_000, kind: "pi.message", data: %{}})
+        |> Repo.insert!()
+      end
+
+      entry.()
+      assert :rejected == insert_outcome(entry)
+    end
+
+    test "entries.head_entry_id must reference an existing entry" do
+      conv = Storage.create_conversation!()
+
+      assert :rejected ==
+               insert_outcome(fn ->
+                 %Entry{}
+                 |> Entry.changeset(%{
+                   conversation_id: conv.id,
+                   seq: 9_001,
+                   kind: "k",
+                   head_entry_id: 999_999,
+                   data: %{}
+                 })
+                 |> Repo.insert!()
+               end)
+    end
+
+    test "conversations.parent_entry_id must reference an existing entry" do
+      assert :rejected ==
+               insert_outcome(fn ->
+                 %Conversation{}
+                 |> Conversation.changeset(%{
+                   parent_entry_id: 999_999,
+                   owner_kind: "ownerless",
+                   created_seq: 1
+                 })
+                 |> Repo.insert!()
+               end)
+    end
+
+    test "conversations.owner_task_id must reference an existing task" do
+      assert :rejected ==
+               insert_outcome(fn ->
+                 %Conversation{}
+                 |> Conversation.changeset(%{
+                   owner_task_id: 999_999,
+                   owner_kind: "task",
+                   created_seq: 1
+                 })
+                 |> Repo.insert!()
+               end)
+    end
+  end
+
+  describe "fork_conversation!" do
+    test "forking at an entry that belongs to another conversation is rejected" do
+      a = Storage.create_conversation!()
+      b = Storage.create_conversation!()
+      foreign = Storage.append_entry!(b.id, "pi.message", %{"role" => "user", "content" => "x"})
+
+      result = attempt(fn -> Storage.fork_conversation!(a.id, foreign.id) end)
+
+      refute match?({:ok, %Conversation{}}, result),
+             "fork created from a foreign conversation's entry"
+    end
+  end
+
+  describe "SQLite and Oban configuration" do
+    test "sum of Oban queue limits does not exceed the SQLite pool size" do
+      cfg = Config.Reader.read!(Path.join(config_dir(), "config.exs"), env: :dev, target: :host)
+      limits = cfg |> get_in([:super_pi, Oban, :queues]) |> Keyword.values() |> Enum.sum()
+      pool = get_in(cfg, [:super_pi, SuperPi.Repo.SQLite, :pool_size])
+
+      assert limits <= pool, "queue limits sum to #{limits}, pool_size is #{pool}"
+    end
+
+    test "SQLite repo defaults to immediate transactions" do
+      cfg = Config.Reader.read!(Path.join(config_dir(), "config.exs"), env: :dev, target: :host)
+
+      assert get_in(cfg, [:super_pi, SuperPi.Repo.SQLite, :default_transaction_mode]) ==
+               :immediate,
+             "deferred read-then-write transactions can hit SQLITE_BUSY"
+    end
+
+    test ".gitignore covers SQLite journal files" do
+      root = Path.expand("../../..", __DIR__)
+
+      for f <- ["priv/x.db-journal", "priv/x.db-shm", "priv/x.db-wal"] do
+        {_, code} = System.cmd("git", ["check-ignore", "-q", f], cd: root)
+        assert code == 0, "#{f} is not ignored"
       end
     end
   end

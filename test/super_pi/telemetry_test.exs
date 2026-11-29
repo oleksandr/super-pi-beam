@@ -1,14 +1,25 @@
 defmodule SuperPi.TelemetryTest do
   @moduledoc "OpenTelemetry spans and Prometheus metrics for turns, provider calls, tools and gateway requests."
+
   use SuperPi.DataCase, async: false
+
   import Plug.Test
+
   import Plug.Conn
+
   alias SuperPi.Conversation.Machine
+
   alias SuperPi.Durable.Storage
+
   alias SuperPi.Gateway.Router
+
   alias SuperPi.TestSupport.Faults
+
   alias SuperPi.Testing.Spans
+
   alias SuperPi.Testing.Wait
+
+  require Record
 
   setup do
     Spans.collect()
@@ -22,10 +33,15 @@ defmodule SuperPi.TelemetryTest do
   end
 
   defp attrs(s), do: Spans.attributes(s)
+
   defp by_name(spans, prefix), do: Spans.by_name(spans, prefix)
+
   defp status_code(s), do: Spans.status_code(s)
+
   defp parent(s), do: Spans.parent_id(s)
+
   defp id(s), do: Spans.id(s)
+
   defp trace(s), do: Spans.trace_id(s)
 
   defp usage_msg(text, in_tok, out_tok),
@@ -229,6 +245,66 @@ defmodule SuperPi.TelemetryTest do
         |> Router.call(@opts)
 
       assert authed.status == 200
+    end
+  end
+
+  Record.defrecord(:span, Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl"))
+
+  describe "metric labels" do
+    test "metric labels are bounded" do
+      SuperPi.Tools.ensure_catalog_ets!()
+      before = SuperPi.Telemetry.scrape()
+
+      SuperPi.Telemetry.tool_span("made-up-tool-#{System.unique_integer([:positive])}", fn ->
+        %{"output" => "x"}
+      end)
+
+      SuperPi.Telemetry.tool_span("read", fn -> %{"output" => "x"} end)
+
+      SuperPi.Telemetry.llm_span("invented-model-#{System.unique_integer([:positive])}", fn ->
+        {:ok, %{"usage" => %{}}}
+      end)
+
+      text = SuperPi.Telemetry.scrape()
+      assert text =~ ~s(tool="other")
+      assert text =~ ~s(tool="read")
+      assert text =~ ~s(model="other")
+      refute text =~ "made-up-tool"
+      refute text =~ "invented-model"
+      assert is_binary(before)
+    end
+  end
+
+  describe "turn spans" do
+    test "a machine that stops mid-turn ends its turn span" do
+      :otel_simple_processor.set_exporter(:otel_exporter_pid, self())
+      conv = Storage.create_conversation!()
+      parent = self()
+
+      responder = fn _p, _c ->
+        send(parent, :in_turn)
+        SuperPi.Testing.Wait.hang()
+      end
+
+      {:ok, pid} =
+        SuperPi.Conversation.Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [],
+          llm_responder: responder
+        )
+
+      Process.unlink(pid)
+
+      Task.start(fn ->
+        catch_exit(SuperPi.Conversation.Machine.submit(pid, "hi", timeout: 10_000))
+      end)
+
+      assert_receive :in_turn, 5_000
+
+      :gen_statem.stop(pid)
+      assert_receive {:span, s}, 2_000
+      assert span(s, :name) == "super_pi.turn"
+      assert span(s, :status) != :undefined
     end
   end
 end

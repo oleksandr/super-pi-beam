@@ -430,4 +430,32 @@ defmodule SuperPi.ClusterConfigTest do
              ]
     end
   end
+
+  defp config_dir, do: Path.expand("../../config", __DIR__)
+
+  describe "Cluster moduledoc and status" do
+    test "moduledoc names the env var that runtime.exs reads" do
+      {:docs_v1, _, _, _, %{"en" => doc}, _, _} = Code.fetch_docs(SuperPi.Cluster)
+      runtime = File.read!(Path.join(config_dir(), "runtime.exs"))
+
+      assert runtime =~ "SUPER_PI_STORAGE_BACKEND"
+      refute doc =~ "SUPER_PI_DB_ADAPTER", "moduledoc documents an env var nothing reads"
+    end
+
+    test "Cluster.status does not report cluster_ready? when no cluster process is supervised" do
+      previous = Application.get_env(:super_pi, :storage_backend)
+      Application.put_env(:super_pi, :storage_backend, :postgres)
+      on_exit(fn -> Application.put_env(:super_pi, :storage_backend, previous) end)
+
+      ready? = SuperPi.Cluster.status().cluster_ready?
+
+      children = Supervisor.which_children(SuperPi.Supervisor) |> Enum.map(&elem(&1, 0))
+
+      cluster_supervised? =
+        Enum.any?(children, fn id -> inspect(id) =~ ~r/Horde|Cluster\.Supervisor/ end)
+
+      refute ready? and not cluster_supervised?,
+             "cluster_ready? is true but no libcluster/Horde child is supervised"
+    end
+  end
 end

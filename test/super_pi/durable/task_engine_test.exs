@@ -6,7 +6,10 @@ defmodule SuperPi.Durable.TaskEngineTest do
   use ExUnitProperties
 
   alias SuperPi.Durable.{Storage, TaskEngine}
+
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
+
+  import Ecto.Query
 
   describe "Property-Based Tests: Fsmx Task State Machine & Recovery (REQ-PBT-03)" do
     property "Fsmx enforces valid transitions and rejects all illegal terminal-to-active transitions" do
@@ -484,6 +487,173 @@ defmodule SuperPi.Durable.TaskEngineTest do
 
       FakeMembership.set_nodes([])
       assert [%{status: "pending"}] = TaskEngine.reconcile_on_open!(conv.id)
+    end
+  end
+
+  defp running_task(conv, opts \\ []) do
+    {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation", %{}, opts)
+    {:ok, task} = TaskEngine.start_task(task.id)
+    task
+  end
+
+  defp running_child(conv, parent) do
+    running_task(conv, owner_task_id: parent.id)
+  end
+
+  describe "wait_for_children wakeups" do
+    test "wait_for_children on children that already completed does not leave the parent waiting" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+      child = running_child(conv, parent)
+      {:ok, _} = TaskEngine.complete_task(child.id, %{})
+
+      {:ok, parent_after} = TaskEngine.wait_for_children(parent.id, [child.id])
+
+      refute parent_after.status == "waiting",
+             "parent waits on a child that already settled; nothing will ever wake it"
+    end
+
+    test "wait_for_children with an empty child list does not leave the parent waiting" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+
+      {:ok, parent_after} = TaskEngine.wait_for_children(parent.id, [])
+
+      refute parent_after.status == "waiting"
+    end
+  end
+
+  describe "state transition checks" do
+    test "start_task on an already running task is rejected" do
+      conv = Storage.create_conversation!()
+      task = running_task(conv)
+
+      assert {:error, _} = TaskEngine.start_task(task.id),
+             "a second worker can claim a task that is already running"
+    end
+
+    test "checkpoint_task on a waiting task is rejected" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+
+      {:ok, pending_child} =
+        TaskEngine.create_task(conv.id, "child", %{}, owner_task_id: parent.id)
+
+      {:ok, waiting} = TaskEngine.wait_for_children(parent.id, [pending_child.id])
+      assert waiting.status == "waiting"
+
+      assert {:error, _} = TaskEngine.checkpoint_task(parent.id, "phase2", %{}),
+             "checkpoint flipped a waiting task back to running and skipped its wait condition"
+    end
+  end
+
+  describe "terminal operation idempotence" do
+    test "complete_task called twice returns the settled task, not a changeset error" do
+      conv = Storage.create_conversation!()
+      task = running_task(conv)
+
+      assert {:ok, %TaskSchema{status: "completed"}} =
+               TaskEngine.complete_task(task.id, %{"v" => 1})
+
+      assert {:ok, %TaskSchema{status: "completed"}} =
+               TaskEngine.complete_task(task.id, %{"v" => 1}),
+             "a worker retry cannot tell 'already done' from a real failure"
+    end
+
+    test "fail_task aborts live foreground children instead of orphaning them" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+      child = running_child(conv, parent)
+
+      {:ok, _} = TaskEngine.fail_task(parent.id, %{"error" => "boom"})
+
+      child_after = Repo.get!(TaskSchema, child.id)
+
+      assert child_after.status in ["aborted", "cancelled"],
+             "child is still #{child_after.status} under a failed parent"
+    end
+  end
+
+  # Runs `fun`; returns {:ok, value} or {:raised, exception}.
+  defp attempt(fun) do
+    {:ok, fun.()}
+  rescue
+    e -> {:raised, e}
+  end
+
+  describe "create_task and wait_for_children input checks" do
+    test "create_task for a non-existent conversation returns {:error, _} instead of raising" do
+      assert {:ok, {:error, _}} =
+               attempt(fn -> TaskEngine.create_task(999_999, "pi.generation") end)
+    end
+
+    test "wait_for_children rejects unknown child ids instead of treating them as terminal" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+
+      assert {:error, _} = TaskEngine.wait_for_children(parent.id, [999_999])
+    end
+  end
+
+  describe "reconcile_on_open!" do
+    test "recovers a waiting parent whose children are all terminal" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+      {:ok, child} = TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: parent.id)
+      {:ok, _} = TaskEngine.wait_for_children(parent.id, [child.id])
+
+      # Crash window: the child settled but the parent was never woken.
+      Repo.update!(Ecto.Changeset.change(child, status: "completed"))
+
+      TaskEngine.reconcile_on_open!(conv.id)
+
+      assert Repo.get!(TaskSchema, parent.id).status != "waiting",
+             "parent stays waiting forever on already-settled children"
+    end
+
+    test "recovers a completing task whose children have settled" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+      {:ok, child} = TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: parent.id)
+      {:ok, completing} = TaskEngine.complete_task(parent.id, %{"ok" => true})
+      assert completing.status == "completing"
+
+      Repo.update!(Ecto.Changeset.change(child, status: "completed"))
+
+      TaskEngine.reconcile_on_open!(conv.id)
+
+      assert Repo.get!(TaskSchema, parent.id).status == "completed",
+             "completing task is never completed after its children settled"
+    end
+  end
+
+  describe "abort_task!" do
+    test "a missing task id returns {:error, :not_found} instead of raising" do
+      assert {:ok, {:error, :not_found}} = attempt(fn -> TaskEngine.abort_task!(999_999) end)
+    end
+
+    test "aborting a completing target sets abort_requested on it" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+      {:ok, _child} = TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: parent.id)
+      {:ok, %{status: "completing"}} = TaskEngine.complete_task(parent.id, %{"ok" => true})
+
+      TaskEngine.abort_task!(parent.id)
+
+      assert Repo.get!(TaskSchema, parent.id).abort_requested == true,
+             "child settling completes the target first; abort_requested is never recorded"
+    end
+  end
+
+  describe "create_task owner state" do
+    test "a completed owner does not accept a child" do
+      conv = Storage.create_conversation!()
+      {:ok, owner} = TaskEngine.create_task(conv.id, "o")
+      {:ok, _} = TaskEngine.start_task(owner.id)
+      {:ok, _} = TaskEngine.complete_task(owner.id, %{})
+
+      assert {:error, :invalid_owner_state} =
+               TaskEngine.create_task(conv.id, "c", %{}, owner_task_id: owner.id)
     end
   end
 end

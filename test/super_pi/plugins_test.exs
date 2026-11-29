@@ -20,7 +20,10 @@ defmodule SuperPi.PluginsTest do
   }
 
   alias SuperPi.Durable.Storage
+
   alias SuperPi.Durable.Schemas.Conversation
+
+  alias SuperPi.Harness
 
   setup do
     SuperPi.Tools.ensure_catalog_ets!()
@@ -771,6 +774,131 @@ defmodule SuperPi.PluginsTest do
       assert {:ok, derived_impl} = JevRouter.before_request(%{messages: [edit_msg]}, ctx)
       assert derived_impl[:model] == "test-flash-model"
       assert derived_impl[:jev_phase] == :implementation
+    end
+  end
+
+  describe "plugin resolution" do
+    test "resolve/1 returns nil for a harness module (it exports id/0 but is not a plugin)" do
+      assert Plugins.resolve(SuperPi.Harness.Code) == nil
+      assert Plugins.resolve(SuperPi.Harness.Planner) == nil
+    end
+
+    test "a harness module string resolves; a removed shim module does not" do
+      assert Harness.harness?("SuperPi.Harness.Code")
+      refute Harness.harness?("SuperPi.Harness.Default")
+      refute Harness.harness?("SuperPi.Harness.NoSuchThing")
+    end
+
+    # UNSURE: uniq_by keeps the first entry, so a bare module listed before its configured
+    # {module, opts} twin silently discards the configuration. Intent may be "first wins".
+    test "resolve_all/1 keeps the configured entry when a module is listed bare and with opts" do
+      result = Plugins.resolve_all([Plugins.Todo, {Plugins.Todo, [some: :opt]}])
+
+      assert {Plugins.Todo, [some: :opt]} in result,
+             "configured opts dropped: #{inspect(result)}"
+    end
+  end
+
+  defp attempt(fun) do
+    {:ok, fun.()}
+  rescue
+    e -> {:raised, e}
+  end
+
+  describe "before_agent_start with \"tools\" => nil" do
+    plugins = [
+      SuperPi.Plugins.Handoff,
+      SuperPi.Plugins.Questionnaire,
+      SuperPi.Plugins.PromptCustomizer,
+      SuperPi.Plugins.Subagent,
+      SuperPi.Plugins.StructuredOutput,
+      SuperPi.Plugins.Todo
+    ]
+
+    for plugin <- plugins do
+      test "#{inspect(plugin)} tolerates a nil tools list" do
+        assert {:ok, {:ok, _cfg}} =
+                 attempt(fn -> unquote(plugin).before_agent_start(%{"tools" => nil}, %{}) end)
+      end
+    end
+  end
+
+  describe "plugins accept a config map" do
+    test "ProtectedPaths" do
+      assert :allow = ProtectedPaths.before_tool("write", %{"path" => "a.txt"}, %{config: %{}})
+    end
+
+    test "ConfirmDestructive" do
+      assert :allow = ConfirmDestructive.before_tool("bash", %{"command" => "ls"}, %{config: %{}})
+    end
+
+    test "InlineBash" do
+      assert {:transform, out, []} =
+               InlineBash.on_input("x !{echo hi}", %{config: %{timeout_ms: 2_000}})
+
+      assert out =~ "hi"
+    end
+
+    test "Subagent" do
+      res =
+        Subagent.wrap_tool(
+          "delegate_subagent",
+          %{"role" => "scout", "prompt" => "look"},
+          fn _ -> %{} end,
+          %{
+            config: %{timeout_ms: 2_000}
+          }
+        )
+
+      assert is_map(res)
+    end
+  end
+
+  describe "malformed tool arguments" do
+    setup do
+      conv = SuperPi.Durable.Storage.create_conversation!()
+      %{ctx: %{conversation_id: conv.id}}
+    end
+
+    test "Questionnaire with a string instead of a list of questions", %{ctx: ctx} do
+      assert is_map(
+               Questionnaire.wrap_tool(
+                 "ask_question",
+                 %{"questions" => "oops"},
+                 fn _ -> %{} end,
+                 ctx
+               )
+             )
+    end
+
+    test "Questionnaire with a question entry that is not a map", %{ctx: ctx} do
+      assert is_map(
+               Questionnaire.wrap_tool(
+                 "ask_question",
+                 %{"questions" => ["just text"]},
+                 fn _ -> %{} end,
+                 ctx
+               )
+             )
+    end
+
+    test "Questionnaire with options that are not a list", %{ctx: ctx} do
+      args = %{"questions" => [%{"question" => "q?", "options" => "yes"}]}
+      assert is_map(Questionnaire.wrap_tool("ask_question", args, fn _ -> %{} end, ctx))
+    end
+
+    test "Handoff with files as a string", %{ctx: ctx} do
+      args = %{"goal" => "g", "summary" => "s", "files" => "a.ex"}
+      assert is_map(Handoff.wrap_tool("handoff", args, fn _ -> %{} end, ctx))
+    end
+
+    test "Todo with args that are not a map", %{ctx: ctx} do
+      assert is_map(Todo.wrap_tool("todo", "oops", fn _ -> %{} end, ctx))
+    end
+
+    test "Todo toggling an unknown id reports an error", %{ctx: ctx} do
+      res = Todo.wrap_tool("todo", %{"action" => "toggle", "id" => 999}, fn _ -> %{} end, ctx)
+      assert res["is_error"] == true, "toggle of a missing id reported success: #{inspect(res)}"
     end
   end
 end
