@@ -89,6 +89,30 @@ defmodule SuperPi.PluginsTest do
       assert {:block, msg4} = ProtectedPaths.before_tool("write", %{"path" => "id_rsa"}, %{})
       assert msg4 =~ "is protected"
     end
+
+    test "guards git_inspect revisions, paths and directory" do
+      for args <- [
+            %{"operation" => "diff", "args" => ["--", ".env"]},
+            %{"operation" => "diff", "args" => ["HEAD", "--", "config/.env.prod"]},
+            %{"operation" => "log", "args" => ["-p", "--", "keys/id_rsa"]},
+            %{"operation" => "log", "args" => ["HEAD:.env"]},
+            %{"operation" => "diff", "args" => ["HEAD:.git/config"]},
+            %{"operation" => "status", "cd" => ".ssh"}
+          ] do
+        assert {:block, msg} = ProtectedPaths.before_tool("git_inspect", args, %{})
+        assert msg =~ "is protected", inspect(args)
+      end
+
+      for args <- [
+            %{"operation" => "diff", "args" => ["main...HEAD", "--stat"]},
+            %{"operation" => "diff", "args" => ["--", "lib/app.ex", ".gitignore"]},
+            %{"operation" => "status", "cd" => "apps/web"},
+            %{"operation" => "status"},
+            %{"operation" => "log", "args" => nil}
+          ] do
+        assert ProtectedPaths.before_tool("git_inspect", args, %{}) == :allow, inspect(args)
+      end
+    end
   end
 
   describe "InlineBash Plugin" do
@@ -266,7 +290,7 @@ defmodule SuperPi.PluginsTest do
         "systemSections" => [%{"id" => "core", "content" => "Base prompt"}]
       }
 
-      {:ok, updated} = PromptCustomizer.before_agent_start(agent_cfg, %{})
+      {:ok, updated} = PromptCustomizer.prepare_request(agent_cfg, %{})
       guidance = Enum.find(updated["systemSections"], &(&1["id"] == "tool_guidance"))
       assert guidance != nil
       assert guidance["content"] =~ "`read`: Use for file contents"
@@ -493,7 +517,8 @@ defmodule SuperPi.PluginsTest do
 
       defaults = SuperPi.Harness.Code.agent_defaults()
       assert defaults["effort"] == "high"
-      assert defaults["executionMode"] == "accept-edits"
+      assert defaults["executionMode"] == "plan"
+      assert defaults["profile"] == "ask"
       assert defaults["maxExecutionMode"] == "auto"
     end
 

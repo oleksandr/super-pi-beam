@@ -8,6 +8,9 @@ defmodule SuperPi.Plugins.Handoff do
   """
 
   use SuperPi.Extension
+
+  @impl true
+  def lifecycle_effects, do: []
   alias SuperPi.Durable.Storage
   require Logger
 
@@ -112,6 +115,7 @@ defmodule SuperPi.Plugins.Handoff do
       |> Map.merge(
         Map.take(parent_agent, [
           "workspacePaths",
+          "approvedWorkspacePaths",
           "globalConfigDir",
           "appDataDir",
           "settingsOverride",

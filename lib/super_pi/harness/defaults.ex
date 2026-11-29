@@ -17,6 +17,8 @@ defmodule SuperPi.Harness.Defaults do
   `SuperPi.Tools.active_llm_tools/0`.
   """
 
+  require Logger
+
   alias SuperPi.Discovery
   alias SuperPi.Tools
 
@@ -54,10 +56,13 @@ defmodule SuperPi.Harness.Defaults do
       "systemSections" => sections(opts[:system_sections], spec[:prompt], module)
     }
 
-    case workspace_config(spec[:workspace]) do
-      nil -> base
-      ws -> Map.put(base, "workspace", ws)
-    end
+    base =
+      case workspace_config(spec[:workspace]) do
+        nil -> base
+        ws -> Map.put(base, "workspace", ws)
+      end
+
+    SuperPi.Extension.configure_agent(module.extensions([]), base, %{initial_options: opts})
   end
 
   @doc """
@@ -81,8 +86,21 @@ defmodule SuperPi.Harness.Defaults do
       "network" => workspace["network"] != false,
       "effort" => spec[:effort] || "medium",
       "mode" => spec[:mode] || "accept-edits",
-      "maxMode" => spec[:max_mode] || spec[:mode] || "accept-edits"
+      "maxMode" => spec[:max_mode] || spec[:mode] || "accept-edits",
+      "sessionModes" => session_modes(module)
     }
+  end
+
+  # A listing must not scan the filesystem, and one broken harness must not break the others.
+  defp session_modes(module) do
+    SuperPi.SessionModes.list(build(module, discover: false))
+  rescue
+    e ->
+      Logger.warning(
+        "[Harness] session modes unavailable for #{inspect(module)}: #{Exception.message(e)}"
+      )
+
+      nil
   end
 
   defp plugin_id({mod, _opts}), do: plugin_id(mod)

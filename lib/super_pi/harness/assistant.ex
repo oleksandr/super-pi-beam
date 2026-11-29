@@ -12,6 +12,9 @@ defmodule SuperPi.Harness.Assistant do
   - `Web`: `web_fetch`, and `web_search` when a search adapter is configured.
   - `CustomCompaction`: keeps a long chat alive.
   - `Todo`, `Permissions`, `TranscriptLogger`.
+  - `Profiles`: the non-coding example of `SuperPi.Plugins.Profiles`. `assist` is the default and
+    keeps the behaviour above. `quick` answers briefly at low effort. `research` is read-only and
+    limited to the web tools. Leaving `research` for `assist` raises permissions, so it asks the human.
 
   `InlineBash` is not part of it. It runs `!{...}` outside the tool pipeline, so the workspace
   capability set cannot stop it, and a `none` workspace would still reach a shell.
@@ -44,6 +47,39 @@ defmodule SuperPi.Harness.Assistant do
       Plugins.CustomCompaction,
       Plugins.Todo,
       Plugins.Permissions,
+      # No repository to scan (`workspace: none`), so discovery is off.
+      {Plugins.Profiles,
+       profiles: [
+         %{
+           id: "assist",
+           name: "Assist",
+           description: "Full assistant: questions, web, connectors and delegation.",
+           execution_mode: "accept-edits",
+           tools: :all
+         },
+         %{
+           id: "quick",
+           name: "Quick answer",
+           description: "Short answers at low effort.",
+           execution_mode: "accept-edits",
+           tools: :all,
+           effort: "low",
+           prompt:
+             "Answer briefly. Ask a question only when the request cannot be answered without it."
+         },
+         %{
+           id: "research",
+           name: "Research",
+           description: "Read-only web research with sources.",
+           execution_mode: "plan",
+           tools: {:only, ["web_search", "web_fetch"]},
+           effort: "high",
+           prompt:
+             "Compare several sources and explain your findings. Cite each source you used. You cannot change state in this mode."
+         }
+       ],
+       default: :assist,
+       discover: false},
       Plugins.TranscriptLogger
     ]
 end
