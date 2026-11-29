@@ -172,6 +172,42 @@ defmodule SuperPi.GatewayTest do
     assert body["choices"] != []
   end
 
+  test "POST /v1/chat/completions with one Idempotency-Key and session starts one turn" do
+    calls = :counters.new(1, [])
+
+    SuperPi.Testing.RuntimeOverrides.install!(
+      llm_responder: fn _payload, _ctx ->
+        :counters.add(calls, 1, 1)
+        {:ok, SuperPi.TestSupport.Faults.text_msg("paid once")}
+      end
+    )
+
+    post = fn ->
+      conn(
+        :post,
+        "/v1/chat/completions",
+        Jason.encode!(%{
+          "model" => "super-pi-fast",
+          "messages" => [%{"role" => "user", "content" => "pay the invoice"}]
+        })
+      )
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("x-session-id", "idempotency-session")
+      |> put_req_header("idempotency-key", "key-1")
+      |> Router.call(@opts)
+    end
+
+    first = post.()
+    second = post.()
+
+    assert {first.status, second.status} == {200, 200}
+
+    assert get_in(Jason.decode!(first.resp_body), ["choices", Access.at(0), "message"]) ==
+             get_in(Jason.decode!(second.resp_body), ["choices", Access.at(0), "message"])
+
+    assert :counters.get(calls, 1) == 1
+  end
+
   test "POST /v1/chat/completions consecutive streaming turns do NOT multiply responses on keep-alive processes" do
     # Simulate turn 1
     p1 = %{

@@ -264,31 +264,40 @@ defmodule SuperPi.Durable.Storage do
   end
 
   defp do_append_entry(conversation_id, kind, data, head_opt, edits) do
-    commit(fn seq ->
-      # After the seq, before any write: the task row lock is taken in the same order as in
-      # `TaskEngine`, and it holds until commit, so a takeover cannot slip in before the insert.
-      assert_lease!(conversation_id)
+    commit(fn seq -> insert_entry!(conversation_id, seq, kind, data, head_opt, edits) end)
+  end
 
-      entry =
-        %Entry{}
-        |> Entry.changeset(%{
-          conversation_id: conversation_id,
-          seq: seq,
-          kind: kind,
-          head_entry_id: if(is_integer(head_opt), do: head_opt, else: nil),
-          edits: %{"items" => edits},
-          data: data
-        })
-        |> Repo.insert!()
+  @doc """
+  Inserts an entry inside a transaction that the caller opened with `commit/1`, with the `seq`
+  that `commit/1` passed. `SuperPi.Durable.Submissions` uses it to store a user entry, a task and
+  a submission in one transaction. Rolls back with `{:fenced, task_id}` when the lease of the
+  calling process is lost.
+  """
+  @spec insert_entry!(integer(), integer(), String.t(), map(), term(), list()) :: Entry.t()
+  def insert_entry!(conversation_id, seq, kind, data, head_opt \\ nil, edits \\ []) do
+    # After the seq, before any write: the task row lock is taken in the same order as in
+    # `TaskEngine`, and it holds until commit, so a takeover cannot slip in before the insert.
+    assert_lease!(conversation_id)
 
-      if head_opt == :self do
-        entry
-        |> Entry.changeset(%{head_entry_id: entry.id})
-        |> Repo.update!()
-      else
-        entry
-      end
-    end)
+    entry =
+      %Entry{}
+      |> Entry.changeset(%{
+        conversation_id: conversation_id,
+        seq: seq,
+        kind: kind,
+        head_entry_id: if(is_integer(head_opt), do: head_opt, else: nil),
+        edits: %{"items" => edits},
+        data: data
+      })
+      |> Repo.insert!()
+
+    if head_opt == :self do
+      entry
+      |> Entry.changeset(%{head_entry_id: entry.id})
+      |> Repo.update!()
+    else
+      entry
+    end
   end
 
   defp assert_lease!(conversation_id) do

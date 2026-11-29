@@ -228,6 +228,8 @@ bin/super-pi rpc --unix /run/user/1000/super-pi.sock   # Unix socket, file mode 
 bin/super-pi rpc --stdio         # stdin/stdout, for an IDE that starts it as a subprocess
 ```
 
+**Retrying `session.submit`.** `session.submit` waits for the end of the turn. It has a call timeout of 120 s (`config :super_pi, :rpc_submit_timeout_ms`). The server drops a submit that waited behind a running turn past that time and answers `expired`, so a client that gave up never starts a turn later. A call timeout is not a machine death: the server publishes no `turn_error` for it. To retry safely, send the optional `requestId` string in `params`. A second submit with the same `requestId` in the same conversation starts no turn and returns the result of the first turn. If the first turn did not complete, it returns an error that names its status. Without `requestId`, every submit starts a turn. The same key is the optional `requestId` of ACP `session/prompt` and the `Idempotency-Key` header of the gateway.
+
 In `--stdio` and `mcp` modes stdout carries protocol lines only; logs go to stderr (`SUPER_PI_LOG_STDERR=1`, set by the launcher). With tokens configured, a client must call `auth.login` first (see *Authentication and Ownership*).
 
 ### MCP: Client and Server
@@ -393,7 +395,7 @@ ACP is bidirectional: the agent also sends requests to the editor and waits. `Su
 | `session/new` | A conversation with `workspacePaths` from `cwd` and `additionalDirectories`. `_meta.harness` selects the harness (default: `super-pi-code`). The `sessionId` is an opaque string (`acp_...`), stored in the session table, so an editor can resume it after a restart |
 | `session/load` | Resumes the conversation and replays its history as `session/update` notifications |
 | `_superpi/session/fork` | Forks the conversation at its latest entry into a new session |
-| `session/prompt` | Runs in a supervised task, so `session/cancel` can arrive during the prompt. `stopReason`: `end_turn`, `cancelled`, or `refusal` for an error |
+| `session/prompt` | Runs in a supervised task, so `session/cancel` can arrive during the prompt. `stopReason`: `end_turn`, `cancelled`, or `refusal` for an error. An optional `requestId` string makes a retry start no second turn (see *JSON-RPC Server*) |
 | `session/cancel` | Cancels pending questions first, then the turn |
 | `session/set_mode`, `session/set_config_option` | Select a configured profile, or a permission mode for harnesses without Profiles; both respect remote and harness ceilings |
 | `session/request_permission` | The `permission_request` event, with the four ACP option kinds |
@@ -1076,6 +1078,7 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 
 - `model`: a harness id (a virtual model that picks an agent persona with its own plugins and tools) or a model that a registered provider serves, which is passed through to that provider. Anything else returns `404 model_not_found`. A model whose provider has no key returns `503 provider_not_configured`. `GET /v1/models` lists exactly the accepted values.
 - **Sessions.** Conversations are durable and live on the server. Send `x-session-id` (or `session_id` in the body) to continue one, or `x-conversation-id` to attach by id. The session-id-to-conversation map is stored in the database, so it survives a restart. The first request of a session seeds the prior `messages`. Later requests use only the **last user message**, because the server already holds the history. Without a session id, every request starts a new conversation.
+- **Retries.** The optional `Idempotency-Key` header (at most 255 characters) makes a retry safe within one conversation, so send it with `x-session-id` or `x-conversation-id`. A second request with the same key starts no turn and gets the reply of the first turn. Without a key, every request starts a turn. A request that waits behind a running turn is dropped after its timeout (120 s, 300 s when streaming), so a client that gave up never starts a turn later.
 - **Streaming.** Answer text arrives as `delta.content`. Reasoning and tool progress arrive as `delta.reasoning_content`, so a client can show them without mixing them into the answer. `usage` is reported once. A failed turn ends with `finish_reason: "error"`.
 - **Errors** use the OpenAI shape `{"error": {"message", "type", "code"}}`: `400 invalid_params`, `401 invalid_api_key`, `404 model_not_found`, `503 provider_not_configured`.
 - **Authentication, ownership and modes**: see *Authentication and Ownership* and *Permissions and Remote Modes*.

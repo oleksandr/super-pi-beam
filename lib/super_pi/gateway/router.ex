@@ -230,10 +230,12 @@ defmodule SuperPi.Gateway.Router do
           SuperPi.Conversation.Locator.ensure_started!(conv_id, extensions, set_extensions: true)
 
         # 5. Handle Streaming vs Non-Streaming
+        request_id = idempotency_key(conn)
+
         if stream? do
-          handle_streaming_completion(conn, conv_id, pid, user_prompt, model)
+          handle_streaming_completion(conn, conv_id, pid, user_prompt, model, request_id)
         else
-          handle_sync_completion(conn, conv_id, pid, user_prompt, model)
+          handle_sync_completion(conn, conv_id, pid, user_prompt, model, request_id)
         end
       end
     else
@@ -316,6 +318,15 @@ defmodule SuperPi.Gateway.Router do
       end
     else
       :error
+    end
+  end
+
+  # The optional `Idempotency-Key` header. A retry with the same key starts no second turn
+  # (`SuperPi.Conversation.Machine.submit/3`). No key, no idempotency.
+  defp idempotency_key(conn) do
+    case Plug.Conn.get_req_header(conn, "idempotency-key") do
+      [key | _] when key != "" -> String.slice(key, 0, 255)
+      _ -> nil
     end
   end
 
@@ -901,10 +912,11 @@ defmodule SuperPi.Gateway.Router do
 
   # --- Non-Streaming Execution ---
 
-  defp handle_sync_completion(conn, conv_id, pid, user_prompt, model) do
+  defp handle_sync_completion(conn, conv_id, pid, user_prompt, model, request_id) do
     case Machine.safe_submit(pid, user_prompt,
            mode: :queue,
            timeout: 120_000,
+           request_id: request_id,
            otel_ctx: SuperPi.Telemetry.current_ctx()
          ) do
       {:ok, assistant_msg} ->
@@ -966,7 +978,7 @@ defmodule SuperPi.Gateway.Router do
 
   # --- Streaming Execution (Server-Sent Events) ---
 
-  defp handle_streaming_completion(conn, conv_id, pid, user_prompt, model) do
+  defp handle_streaming_completion(conn, conv_id, pid, user_prompt, model, request_id) do
     cmpl_id = "chatcmpl-" <> SuperPi.Id.uuid7()
     created = Clock.system_seconds()
 
@@ -1000,7 +1012,12 @@ defmodule SuperPi.Gateway.Router do
     # Launch turn asynchronously
     task =
       Task.Supervisor.async_nolink(SuperPi.ToolTaskSupervisor, fn ->
-        Machine.safe_submit(pid, user_prompt, mode: :queue, timeout: 300_000, otel_ctx: otel_ctx)
+        Machine.safe_submit(pid, user_prompt,
+          mode: :queue,
+          timeout: 300_000,
+          otel_ctx: otel_ctx,
+          request_id: request_id
+        )
       end)
 
     try do

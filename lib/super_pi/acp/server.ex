@@ -311,7 +311,7 @@ defmodule SuperPi.ACP.Server do
     with {:ok, session} <- fetch_session(st, params),
          nil <- session.prompt,
          {:ok, text} <- prompt_text(params["prompt"]) do
-      start_prompt(st, session, id, text)
+      start_prompt(st, session, id, text, request_id(params))
     else
       %{} -> reply_error(st, id, -32602, "A prompt is already running in this session")
       {:error, message} -> reply_error(st, id, -32602, message)
@@ -413,7 +413,11 @@ defmodule SuperPi.ACP.Server do
 
   # --- Prompt ---
 
-  defp start_prompt(st, session, rpc_id, text) do
+  # The optional `requestId` of `session/prompt`: a retry with the same id starts no second turn.
+  defp request_id(%{"requestId" => id}) when is_binary(id) and id != "", do: id
+  defp request_id(_params), do: nil
+
+  defp start_prompt(st, session, rpc_id, text, request_id) do
     pid =
       SuperPi.Conversation.Locator.ensure_started!(
         session.conversation_id,
@@ -425,7 +429,11 @@ defmodule SuperPi.ACP.Server do
 
     task =
       Task.Supervisor.async_nolink(SuperPi.ToolTaskSupervisor, fn ->
-        Machine.safe_submit(pid, text, mode: :queue, timeout: @prompt_timeout_ms)
+        Machine.safe_submit(pid, text,
+          mode: :queue,
+          timeout: @prompt_timeout_ms,
+          request_id: request_id
+        )
       end)
 
     put_session(st, %{session | prompt: %{id: rpc_id, ref: task.ref}, last_end: nil})

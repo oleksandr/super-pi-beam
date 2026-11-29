@@ -237,6 +237,22 @@ defmodule SuperPi.Conversation.MachineTest do
     end
   end
 
+  # Announces itself to `config.test` and holds `on_input` until the test sends `:go`.
+  defmodule BlockingInput do
+    use SuperPi.Extension
+
+    @impl true
+    def on_input(text, ctx) do
+      send(ctx.config[:test], {:input_hook, self()})
+
+      receive do
+        :go -> {:transform, text, []}
+      after
+        10_000 -> {:transform, text, []}
+      end
+    end
+  end
+
   defp text_responder(text), do: fn _payload, _ctx -> {:ok, Faults.text_msg(text)} end
 
   defp try_call(fun) do
@@ -567,7 +583,6 @@ defmodule SuperPi.Conversation.MachineTest do
       {responder, calls}
     end
 
-    @tag :known_bug
     test "R5: a queued submit whose caller timed out does not start a ghost turn" do
       conv = Storage.create_conversation!()
       {responder, calls} = first_call_blocks(self())
@@ -596,7 +611,6 @@ defmodule SuperPi.Conversation.MachineTest do
                "waits for (#{tasks} generation tasks, #{model_calls} model calls, expected 1 and 1)"
     end
 
-    @tag :known_bug
     test "R5: two submits with one request_id run one turn" do
       conv = Storage.create_conversation!()
 
@@ -615,6 +629,151 @@ defmodule SuperPi.Conversation.MachineTest do
              "R5: a retry with the same request_id ran a second turn (#{tasks} generation " <>
                "tasks, #{users} user entries, expected 1 and 1); nothing writes " <>
                "submissions.request_id (#{rows} rows)"
+    end
+
+    test "R5: a retry gets the reply of the first turn, and a submit without an id is a new turn" do
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(conversation_id: conv.id, llm_responder: text_responder("ok"))
+
+      assert {:ok, first} = Machine.submit(pid, "pay", request_id: "req-1")
+      assert {:ok, ^first} = Machine.submit(pid, "pay", request_id: "req-1")
+
+      assert {:ok, _} = Machine.submit(pid, "again")
+      assert {:ok, _} = Machine.submit(pid, "again")
+
+      assert length(generation_tasks(conv.id)) == 3
+      assert [%{status: "placed", entry_id: entry_id}] = Repo.all(Submission)
+      assert is_integer(entry_id)
+    end
+
+    test "R5: a request_id is scoped to its conversation" do
+      a = Storage.create_conversation!()
+      b = Storage.create_conversation!()
+      {:ok, pa} = Machine.start_link(conversation_id: a.id, llm_responder: text_responder("a"))
+      {:ok, pb} = Machine.start_link(conversation_id: b.id, llm_responder: text_responder("b"))
+
+      assert {:ok, _} = Machine.submit(pa, "x", request_id: "same")
+      assert {:ok, _} = Machine.submit(pb, "x", request_id: "same")
+
+      assert length(generation_tasks(a.id)) == 1
+      assert length(generation_tasks(b.id)) == 1
+    end
+
+    test "R5: a submit that waited past its deadline gets {:error, :expired} and stores nothing" do
+      conv = Storage.create_conversation!()
+      {responder, calls} = first_call_blocks(self())
+      {:ok, pid} = Machine.start_link(conversation_id: conv.id, llm_responder: responder)
+
+      first = Elixir.Task.async(fn -> Machine.submit(pid, "first", timeout: 10_000) end)
+      assert_receive {:responder_started, responder_pid}, 5_000
+
+      # The deadline is already past when the machine first sees the submit, which it postpones
+      # while busy. This message is what `Machine.submit/3` sends.
+      late =
+        Elixir.Task.async(fn ->
+          :gen_statem.call(
+            pid,
+            {:submit_request, SuperPi.Clock.system_ms() - 1, :queue, "late", []},
+            10_000
+          )
+        end)
+
+      send(responder_pid, :release)
+      assert {:ok, _} = Elixir.Task.await(first, 10_000)
+      assert {:error, :expired} = Elixir.Task.await(late, 10_000)
+
+      assert length(generation_tasks(conv.id)) == 1
+      assert :counters.get(calls, 1) == 1
+      assert user_entry_count(conv.id) == 1
+    end
+
+    test "R5: a submit postponed while on_input runs is dropped as expired, and runs no hook" do
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [{BlockingInput, test: self()}],
+          llm_responder: text_responder("ok")
+        )
+
+      first = Elixir.Task.async(fn -> Machine.submit(pid, "first", timeout: 10_000) end)
+      assert_receive {:input_hook, hook_pid}, 5_000
+      await_state(pid, :handling_input)
+
+      late =
+        Elixir.Task.async(fn ->
+          :gen_statem.call(
+            pid,
+            {:submit_request, SuperPi.Clock.system_ms() - 1, :queue, "late", []},
+            10_000
+          )
+        end)
+
+      send(hook_pid, :go)
+      assert {:ok, _} = Elixir.Task.await(first, 10_000)
+      assert {:error, :expired} = Elixir.Task.await(late, 10_000)
+
+      refute_received {:input_hook, _}
+      assert length(generation_tasks(conv.id)) == 1
+      assert user_entry_count(conv.id) == 1
+    end
+
+    test "R5: a duplicate request_id on an idle machine runs no on_input hook" do
+      conv = Storage.create_conversation!()
+
+      {:ok, pid} =
+        Machine.start_link(
+          conversation_id: conv.id,
+          extensions: [{BlockingInput, test: self()}],
+          llm_responder: text_responder("ok")
+        )
+
+      first =
+        Elixir.Task.async(fn ->
+          Machine.submit(pid, "pay", request_id: "r-1", timeout: 10_000)
+        end)
+
+      assert_receive {:input_hook, hook_pid}, 5_000
+      send(hook_pid, :go)
+      assert {:ok, reply} = Elixir.Task.await(first, 10_000)
+
+      assert {:ok, ^reply} = Machine.submit(pid, "pay", request_id: "r-1", timeout: 10_000)
+      refute_received {:input_hook, _}
+      assert length(generation_tasks(conv.id)) == 1
+    end
+
+    # Retries of K requests, in any order and at the same time, run exactly K turns.
+    property "random retries of K submits produce exactly K turns" do
+      check all(
+              ids <- list_of(integer(1..5), min_length: 1, max_length: 12),
+              max_runs: 15
+            ) do
+        conv = Storage.create_conversation!()
+
+        {:ok, pid} =
+          Machine.start_link(conversation_id: conv.id, llm_responder: text_responder("ok"))
+
+        replies =
+          ids
+          |> Elixir.Task.async_stream(
+            &Machine.submit(pid, "request #{&1}", request_id: "req-#{&1}", timeout: 30_000),
+            max_concurrency: length(ids),
+            timeout: 30_000
+          )
+          |> Enum.map(fn {:ok, reply} -> reply end)
+
+        assert Enum.all?(replies, &match?({:ok, _}, &1)), "replies: #{inspect(replies)}"
+
+        k = ids |> Enum.uniq() |> length()
+        assert length(generation_tasks(conv.id)) == k
+        assert user_entry_count(conv.id) == k
+        assert length(Repo.all(from(s in Submission, where: s.conversation_id == ^conv.id))) == k
+
+        GenServer.stop(pid)
+      end
     end
   end
 
@@ -941,16 +1100,24 @@ defmodule SuperPi.Conversation.MachineTest do
       :ok
     end
 
-    # SQLite only (the default backend of `make test-known-bugs`): the trigger makes
-    # `TaskEngine.create_task/4` fail, the second of the three transactions of one submit.
-    @tag :known_bug
+    # The trigger makes `TaskEngine.create_task/4` fail, the second step of one submit.
     test "R23.4: a failure after the user entry is stored leaves no orphan user message" do
-      assert SuperPi.Repo.active_repo() == SuperPi.Repo.SQLite
+      if SuperPi.Repo.active_repo() == SuperPi.Repo.SQLite do
+        Repo.query!("""
+        CREATE TRIGGER r23_4_fail_task_insert BEFORE INSERT ON tasks
+        BEGIN SELECT RAISE(ABORT, 'injected create_task failure'); END
+        """)
+      else
+        Repo.query!("""
+        CREATE FUNCTION r23_4_fail() RETURNS trigger AS
+        $$ BEGIN RAISE EXCEPTION 'injected create_task failure'; END $$ LANGUAGE plpgsql
+        """)
 
-      Repo.query!("""
-      CREATE TRIGGER r23_4_fail_task_insert BEFORE INSERT ON tasks
-      BEGIN SELECT RAISE(ABORT, 'injected create_task failure'); END
-      """)
+        Repo.query!("""
+        CREATE TRIGGER r23_4_fail_task_insert BEFORE INSERT ON tasks
+        FOR EACH ROW EXECUTE FUNCTION r23_4_fail()
+        """)
+      end
 
       conv = Storage.create_conversation!()
 

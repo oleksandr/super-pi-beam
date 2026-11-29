@@ -161,6 +161,47 @@ defmodule SuperPi.RPC.ServerMoreDefectsTest do
     end
   end
 
+  describe "R5: session.submit retries" do
+    test "a call timeout is not a machine death: no turn_error is published" do
+      Application.put_env(:super_pi, :rpc_submit_timeout_ms, 50)
+      on_exit(fn -> Application.delete_env(:super_pi, :rpc_submit_timeout_ms) end)
+
+      conv_id = 424_245
+      start_fake_machine(conv_id, :hang)
+      events = Events.capture(conv_id)
+
+      {reply, _, _} = handle("session.submit", %{"conversation_id" => conv_id, "text" => "hi"})
+
+      assert is_map(reply["error"])
+      refute "turn_error" in Events.types(events)
+    end
+
+    test "requestId makes a retried submit start one turn" do
+      calls = :counters.new(1, [])
+
+      SuperPi.Testing.RuntimeOverrides.install!(
+        llm_responder: fn _payload, _ctx ->
+          :counters.add(calls, 1, 1)
+          {:ok, Faults.text_msg("done")}
+        end
+      )
+
+      {%{"result" => %{"conversation_id" => conv_id}}, st, []} =
+        handle("session.open", %{"harness" => "super-pi-planner"})
+
+      params = %{"conversation_id" => conv_id, "text" => "pay", "requestId" => "rpc-req-1"}
+
+      {%{"result" => %{"status" => "ok", "result" => first}}, st, []} =
+        handle("session.submit", params, st)
+
+      {%{"result" => %{"status" => "ok", "result" => second}}, _st, []} =
+        handle("session.submit", params, st)
+
+      assert first == second
+      assert :counters.get(calls, 1) == 1
+    end
+  end
+
   describe "session.cancel (rpc/server.ex:423-438)" do
     test "stops the running turn instead of only broadcasting turn_cancelled" do
       Process.flag(:trap_exit, true)

@@ -50,6 +50,7 @@ defmodule SuperPi.AI.Provider do
   def format_error(reason) when is_binary(reason), do: reason
   def format_error({:http_error, status, message}), do: "HTTP #{status}: #{format_error(message)}"
   def format_error({:request_failed, message}), do: "Request failed: #{format_error(message)}"
+  def format_error(:expired), do: "Request expired: it waited past its deadline and was dropped"
 
   def format_error({:openai_auth_failed, status, output}),
     do: "OpenAI auth command failed (exit #{status}): #{output}"

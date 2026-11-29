@@ -674,12 +674,34 @@ defmodule SuperPi.RPC.Server do
   end
 
   # `safe_submit` turns an exit of the machine into `{:error, {reason, {:gen_statem, :call, _}}}`.
-  # A machine that is gone publishes nothing, so the server does.
-  defp publish_machine_death(conv_id, {_reason, {:gen_statem, :call, _}} = reason) do
-    SuperPi.Event.publish(SuperPi.Event.turn_error(conv_id, nil, reason, Storage.current_seq()))
+  # A call timeout is not a death: the machine is alive and the turn may still run, so nothing is
+  # published. Any other exit reason means the call lost its machine. A machine that is gone
+  # publishes nothing, so the server does. A pid that is still alive on this node is no death.
+  defp publish_machine_death(conv_id, {reason, {:gen_statem, :call, _}} = error) do
+    if machine_died?(conv_id, reason) do
+      SuperPi.Event.publish(SuperPi.Event.turn_error(conv_id, nil, error, Storage.current_seq()))
+    end
+
+    :ok
   end
 
   defp publish_machine_death(_conv_id, _reason), do: :ok
+
+  defp machine_died?(_conv_id, :timeout), do: false
+
+  defp machine_died?(conv_id, _reason) do
+    case SuperPi.Conversation.Locator.whereis(conv_id) do
+      pid when is_pid(pid) and node(pid) == node() -> not Process.alive?(pid)
+      _ -> true
+    end
+  end
+
+  # The time that `session.submit` waits for the machine. Tests shorten it.
+  defp submit_timeout_ms, do: Application.get_env(:super_pi, :rpc_submit_timeout_ms, 120_000)
+
+  # The optional `requestId` of `session.submit`: a retry with the same id starts no second turn.
+  defp request_id(%{"requestId" => id}) when is_binary(id) and id != "", do: id
+  defp request_id(_params), do: nil
 
   # --- Method Dispatch ---
 
@@ -718,7 +740,11 @@ defmodule SuperPi.RPC.Server do
     # (`SuperPi.Event`), so a watcher sees them whoever submitted. Only a machine that died cannot say so.
     if async? do
       Task.Supervisor.start_child(SuperPi.ToolTaskSupervisor, fn ->
-        case Machine.safe_submit(pid, text, mode: mode, timeout: 120_000) do
+        case Machine.safe_submit(pid, text,
+               mode: mode,
+               timeout: submit_timeout_ms(),
+               request_id: request_id(params)
+             ) do
           {:ok, _res} -> :ok
           {:error, reason} -> publish_machine_death(conv_id, reason)
         end
@@ -730,7 +756,11 @@ defmodule SuperPi.RPC.Server do
          "seq" => Storage.current_seq()
        }), client_state, []}
     else
-      case Machine.safe_submit(pid, text, mode: mode, timeout: 120_000) do
+      case Machine.safe_submit(pid, text,
+             mode: mode,
+             timeout: submit_timeout_ms(),
+             request_id: request_id(params)
+           ) do
         {:ok, res} ->
           {jsonrpc_result(id, %{"status" => "ok", "result" => res, "seq" => Storage.current_seq()}),
            client_state, []}

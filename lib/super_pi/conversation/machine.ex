@@ -40,7 +40,7 @@ defmodule SuperPi.Conversation.Machine do
   require Logger
 
   alias SuperPi.Clock
-  alias SuperPi.Durable.{Context, DeferredFlusher, Doc, Storage, TaskEngine}
+  alias SuperPi.Durable.{Context, DeferredFlusher, Doc, Storage, Submissions, TaskEngine}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.Env.SandboxRunner
   alias SuperPi.Event
@@ -167,11 +167,23 @@ defmodule SuperPi.Conversation.Machine do
 
   @doc """
   Submits user input with mode `:queue` (default), `:steer` (preempts active tool batch/stream), or `:write` (passive append).
+
+  The call stays synchronous: a `:queue` submit replies when its turn ends. Two options make a
+  retry safe (`R5`):
+
+    * `:timeout` also sets a deadline for the machine. A submit that waited behind a busy turn
+      past its deadline is dropped with `{:error, :expired}`, so a caller that gave up never
+      starts a turn later. The deadline is a Unix time (`SuperPi.Clock.system_ms/0`), so it
+      holds across nodes up to clock skew. `:infinity` sets none.
+    * `:request_id` makes the submit idempotent per conversation. A second submit with the same
+      id starts no turn and gets the reply of the first (`SuperPi.Durable.Submissions`). Without
+      an id, every submit starts a turn.
   """
   def submit(pid_or_via, text, opts \\ []) when is_binary(text) do
     mode = Keyword.get(opts, :mode, :queue)
     timeout = Keyword.get(opts, :timeout, 30_000)
-    :gen_statem.call(pid_or_via, {:submit, mode, text, opts}, timeout)
+    deadline = if is_integer(timeout), do: Clock.system_ms() + timeout
+    :gen_statem.call(pid_or_via, {:submit_request, deadline, mode, text, opts}, timeout)
   end
 
   @doc """
@@ -527,6 +539,29 @@ defmodule SuperPi.Conversation.Machine do
          await: nil,
          retry_count: 0
      }, replies}
+  end
+
+  # Admission of every `Machine.submit/3`. A postponed submit comes back here after each state
+  # change, so an expired one is dropped when the machine next looks at it.
+  def handle_event(
+        {:call, from},
+        {:submit_request, deadline, mode, text, opts},
+        state,
+        %__MODULE__{} = data
+      ) do
+    if expired?(deadline) do
+      {:keep_state_and_data, [{:reply, from, {:error, :expired}}]}
+    else
+      case duplicate_reply(state, mode, opts, data) do
+        nil ->
+          # The deadline travels on, so `hook_done/3` checks it again after `on_input`.
+          opts = Keyword.put(opts, :deadline, deadline)
+          handle_event({:call, from}, {:submit, mode, text, opts}, state, data)
+
+        reply ->
+          {:keep_state_and_data, [{:reply, from, reply}]}
+      end
+    end
   end
 
   # Passive `:write` submission in ANY state appends to history without triggering generation
@@ -1033,6 +1068,19 @@ defmodule SuperPi.Conversation.Machine do
 
   # --- Helpers ---
 
+  defp expired?(deadline), do: is_integer(deadline) and Clock.system_ms() >= deadline
+
+  # The reply for a submit whose `request_id` was stored before, or `nil`. Only an idle machine
+  # checks: a busy one postpones the submit, so a retry waits for the first turn to end.
+  defp duplicate_reply(:idle, mode, opts, %__MODULE__{} = data) when mode in [:queue, :steer] do
+    case Submissions.existing(data.conversation_id, Keyword.get(opts, :request_id)) do
+      nil -> nil
+      submission -> Submissions.outcome(submission)
+    end
+  end
+
+  defp duplicate_reply(_state, _mode, _opts, _data), do: nil
+
   # Completes the durable task, compacts if the policy says so and answers the submit caller.
   defp complete_run(%__MODULE__{} = data) do
     if data.active_task_id do
@@ -1269,7 +1317,10 @@ defmodule SuperPi.Conversation.Machine do
         {:next_state, :idle, data, [{:reply, from, {:ok, :handled_by_extension}}]}
 
       {:ok, {:continue, transformed_text, media}} ->
-        start_turn(data, from, submit_opts, transformed_text, media)
+        # `on_input` may have run past the deadline of a caller that gave up.
+        if expired?(Keyword.get(submit_opts, :deadline)),
+          do: {:next_state, :idle, data, [{:reply, from, {:error, :expired}}]},
+          else: start_turn(data, from, submit_opts, transformed_text, media)
     end
   end
 
@@ -1414,8 +1465,10 @@ defmodule SuperPi.Conversation.Machine do
     end
   end
 
-  # Stores the (transformed) user message, creates and starts the `pi.generation` task and begins
-  # the turn at `:preparing_request`. `from` is the submit caller.
+  # Stores the (transformed) user message, the `pi.generation` task and the submission row in one
+  # transaction (`Submissions`), then begins the turn at `:preparing_request`. `from` is the
+  # submit caller. `Submissions.place_turn/4` holds the lease token in this process after the
+  # commit, so a lost lease fences the machine.
   defp start_turn(%__MODULE__{} = data, from, submit_opts, text, media) do
     content_items =
       [%{"type" => "text", "text" => text}] ++
@@ -1424,41 +1477,46 @@ defmodule SuperPi.Conversation.Machine do
           _ -> []
         end
 
-    Storage.append_entry!(data.conversation_id, "pi.message", %{
-      "role" => "user",
-      "content" => content_items
-    })
+    case Submissions.place_turn(
+           data.conversation_id,
+           Keyword.get(submit_opts, :request_id),
+           content_items,
+           text
+         ) do
+      {:ok, %{task: running_task}} ->
+        Logger.metadata(task_id: running_task.id)
 
-    {:ok, gen_task} =
-      TaskEngine.create_task(data.conversation_id, "pi.generation", %{"prompt" => text})
+        # The turn span is current in this process until the conversation is idle again.
+        turn_span =
+          SuperPi.Telemetry.turn_start(
+            data.conversation_id,
+            running_task.id,
+            Keyword.get(submit_opts, :otel_ctx)
+          )
 
-    # `hold: true` keeps the lease token in this process, so a lost lease fences the machine.
-    {:ok, running_task} = TaskEngine.start_task(gen_task.id, hold: true)
-    Logger.metadata(task_id: running_task.id)
+        next_data = %__MODULE__{
+          data
+          | turn_span: turn_span,
+            turn_task_id: running_task.id,
+            turn_status: :ok,
+            active_task_id: running_task.id,
+            reply_from: from,
+            steer_preempted: false
+        }
 
-    # The turn span is current in this process until the conversation is idle again.
-    turn_span =
-      SuperPi.Telemetry.turn_start(
-        data.conversation_id,
-        running_task.id,
-        Keyword.get(submit_opts, :otel_ctx)
-      )
+        Event.publish(
+          Event.turn_started(data.conversation_id, running_task.id, Storage.current_seq())
+        )
 
-    next_data = %__MODULE__{
-      data
-      | turn_span: turn_span,
-        turn_task_id: running_task.id,
-        turn_status: :ok,
-        active_task_id: running_task.id,
-        reply_from: from,
-        steer_preempted: false
-    }
+        {:next_state, :preparing_request, next_data, [{:next_event, :internal, :prepare}]}
 
-    Event.publish(
-      Event.turn_started(data.conversation_id, running_task.id, Storage.current_seq())
-    )
+      # Another machine stored the same request id after the admission check.
+      {:duplicate, submission} ->
+        {:next_state, :idle, data, [{:reply, from, Submissions.outcome(submission)}]}
 
-    {:next_state, :preparing_request, next_data, [{:next_event, :internal, :prepare}]}
+      {:error, reason} ->
+        {:next_state, :idle, data, [{:reply, from, {:error, {:submit_not_stored, reason}}}]}
+    end
   end
 
   # Starts the tool task of a call that `before_tool` allowed.

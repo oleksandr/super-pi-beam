@@ -647,6 +647,28 @@ defmodule SuperPi.ACPTest do
       assert get_in(Jason.decode!(line), ["params", "update", "content", "text"]) == "I’m “ready”"
     end
 
+    test "requestId makes a retried prompt start one turn", %{server: server} do
+      {sid, _, _} = new_session(server)
+      calls = :counters.new(1, [])
+
+      scripted(sid, fn _p, _c ->
+        :counters.add(calls, 1, 1)
+        {:ok, Faults.text_msg("done")}
+      end)
+
+      for id <- [10, 11] do
+        rpc(server, id, "session/prompt", %{
+          "sessionId" => sid,
+          "requestId" => "acp-req-1",
+          "prompt" => [%{"type" => "text", "text" => "pay"}]
+        })
+
+        assert {%{"result" => %{"stopReason" => "end_turn"}}, _} = await_response(id)
+      end
+
+      assert :counters.get(calls, 1) == 1
+    end
+
     test "streams message chunks and answers end_turn", %{server: server} do
       {sid, _, _} = new_session(server)
 
