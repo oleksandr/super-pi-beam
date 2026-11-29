@@ -60,19 +60,21 @@ test-cover:
 	mise exec -- mix test --warnings-as-errors --cover
 
 PG_PORT ?= 55433
+# Parallel runs (for example two git worktrees) set their own PG_NAME and PG_PORT.
+PG_NAME ?= sp-pg
 PG_URL := ecto://postgres:postgres@127.0.0.1:$(PG_PORT)
 
 # A throwaway PostgreSQL 18 in Docker, with the suite's database and a separate one for the
 # migration property (it migrates down). `make pg-down` removes it.
 pg-up:
-	docker rm -f sp-pg >/dev/null 2>&1 || true
-	docker run -d --name sp-pg -p $(PG_PORT):5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=super_pi_test postgres:18 >/dev/null
+	docker rm -f $(PG_NAME) >/dev/null 2>&1 || true
+	docker run -d --name $(PG_NAME) -p $(PG_PORT):5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=super_pi_test postgres:18 >/dev/null
 	# TCP check: the init-time server listens only on the Unix socket.
-	for i in $$(seq 1 30); do docker exec sp-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
-	docker exec sp-pg createdb -h 127.0.0.1 -U postgres super_pi_migration
+	for i in $$(seq 1 30); do docker exec $(PG_NAME) pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
+	docker exec $(PG_NAME) createdb -h 127.0.0.1 -U postgres super_pi_migration
 
 pg-down:
-	docker rm -f sp-pg >/dev/null 2>&1 || true
+	docker rm -f $(PG_NAME) >/dev/null 2>&1 || true
 
 # The whole suite on PostgreSQL, then the :postgres tests (real concurrency, migration property).
 # Needs Docker.
