@@ -12,7 +12,9 @@ defmodule SuperPi.Properties.CronTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  alias SuperPi.Clock
   alias SuperPi.Schedule.Cron
+  alias SuperPi.Testing.Clock, as: VirtualClock
 
   @tzdb Tzdata.TimeZoneDatabase
 
@@ -66,6 +68,20 @@ defmodule SuperPi.Properties.CronTest do
     end
   end
 
+  # The scheduler reads "now" from `SuperPi.Clock`. The walk sets the virtual clock to `start`,
+  # asks for the next fire after `Clock.utc_now/0`, and moves the clock to that fire, so no real
+  # time is read.
+  defp walk(expr, zone, start, fires) do
+    VirtualClock.set_utc(start)
+
+    for _ <- 1..fires do
+      now = Clock.utc_now()
+      {:ok, next} = Cron.next_after(expr, now, zone)
+      VirtualClock.advance(DateTime.diff(next, now, :millisecond))
+      next
+    end
+  end
+
   defp brute_force(expr, zone, after_dt, limit_minutes) do
     {:ok, parsed} = Cron.parse(expr)
     start = %{DateTime.truncate(after_dt, :second) | second: 0}
@@ -75,6 +91,11 @@ defmodule SuperPi.Properties.CronTest do
       {:ok, local} = DateTime.shift_zone(utc, zone, @tzdb)
       if DateTime.compare(utc, after_dt) == :gt and Cron.matches?(parsed, local), do: utc
     end)
+  end
+
+  setup do
+    {:ok, _clock} = VirtualClock.start()
+    :ok
   end
 
   property "the result is strictly after its argument and chaining it is strictly increasing" do
@@ -119,7 +140,7 @@ defmodule SuperPi.Properties.CronTest do
     end
   end
 
-  property "every-hour expressions across a change: no duplicate and no gap against the real clock" do
+  property "every-hour expressions across a change: no duplicate and no gap, on the virtual clock" do
     check all(
             zone <- member_of(@dst_zones),
             minute <- integer(0..59),
@@ -127,12 +148,7 @@ defmodule SuperPi.Properties.CronTest do
             max_runs: 60
           ) do
       expr = "#{minute} * * * *"
-
-      {instants, _} =
-        Enum.map_reduce(1..30, start, fn _, at ->
-          {:ok, next} = Cron.next_after(expr, at, zone)
-          {next, next}
-        end)
+      instants = walk(expr, zone, start, 30)
 
       # Every instant of the walk matches the wall clock, and no matching instant lies between two
       # consecutive results.
@@ -163,12 +179,7 @@ defmodule SuperPi.Properties.CronTest do
             max_runs: 60
           ) do
       expr = "#{minute} #{hour} * * *"
-
-      {instants, _} =
-        Enum.map_reduce(1..6, start, fn _, at ->
-          {:ok, next} = Cron.next_after(expr, at, zone)
-          {next, next}
-        end)
+      instants = walk(expr, zone, start, 6)
 
       local_dates =
         Enum.map(instants, fn utc ->

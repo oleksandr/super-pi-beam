@@ -37,6 +37,7 @@ defmodule SuperPi.Gateway.AGUI do
   use Plug.Router
 
   alias SuperPi.Auth
+  alias SuperPi.Clock
   alias SuperPi.Conversation.Machine
   alias SuperPi.Durable.{Doc, Storage}
   alias SuperPi.Event
@@ -243,7 +244,7 @@ defmodule SuperPi.Gateway.AGUI do
     messages = %{
       "type" => "MESSAGES_SNAPSHOT",
       "messages" => History.agui_messages(conv_id),
-      "timestamp" => System.system_time(:millisecond)
+      "timestamp" => Clock.system_ms()
     }
 
     try do

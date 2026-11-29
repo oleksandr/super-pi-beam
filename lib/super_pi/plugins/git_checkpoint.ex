@@ -12,6 +12,8 @@ defmodule SuperPi.Plugins.GitCheckpoint do
   def lifecycle_effects, do: [:execute]
   require Logger
 
+  alias SuperPi.CommandRunner
+
   @doc """
   Plugin identifier.
   """
@@ -30,13 +32,15 @@ defmodule SuperPi.Plugins.GitCheckpoint do
   end
 
   defp create_checkpoint(ws, ctx) do
-    case System.cmd("git", ["stash", "create"], cd: ws, stderr_to_stdout: true) do
-      {ref, 0} ->
+    case CommandRunner.run(["git", "stash", "create"], cd: ws) do
+      {:ok, %{exit: 0, out: ref}} ->
         trimmed = String.trim(ref)
 
         if byte_size(trimmed) > 0 do
           # Store the checkpoint so it remains reachable for rollbacks and is not garbage-collected
-          System.cmd("git", ["stash", "store", "-m", "SuperPi Checkpoint", trimmed], cd: ws)
+          CommandRunner.run(["git", "stash", "store", "-m", "SuperPi Checkpoint", trimmed],
+            cd: ws
+          )
 
           Logger.debug(
             "[GitCheckpoint] Created git checkpoint: #{trimmed} for conversation #{Map.get(ctx, :conversation_id)}"

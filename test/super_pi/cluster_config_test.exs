@@ -10,6 +10,7 @@ defmodule SuperPi.ClusterConfigTest do
   alias SuperPi.Gateway.Router
   alias SuperPi.RPC.Server, as: RPC
   alias SuperPi.TestSupport.Faults
+  alias SuperPi.Testing.Wait
 
   @vars ~w(SUPER_PI_STORAGE_BACKEND DATABASE_URL SUPER_PI_CLUSTER_STRATEGY SUPER_PI_CLUSTER_HOSTS SUPER_PI_CLUSTER_DNS_QUERY
            SUPER_PI_CLUSTER_NODE_BASENAME SUPER_PI_CLUSTER_K8S_SERVICE SUPER_PI_CLUSTER_POLL_MS
@@ -207,8 +208,10 @@ defmodule SuperPi.ClusterConfigTest do
       {:ok, pid} = Locator.ensure_started(conv.id, extensions: [], llm_responder: responder())
       :gen_statem.stop(pid)
       assert :ok = Locator.await_gone(conv.id)
-      Process.sleep(200)
-      assert Locator.whereis(conv.id) == nil
+
+      Wait.stays(fn -> Locator.whereis(conv.id) == nil end,
+        message: "the machine to stay stopped"
+      )
     end
 
     test "a machine that is killed under Horde is restarted and recovers" do
@@ -222,13 +225,23 @@ defmodule SuperPi.ClusterConfigTest do
         ExUnit.CaptureLog.capture_log(fn ->
           Process.exit(pid, :kill)
 
-          Enum.find_value(1..100, fn _ ->
-            case Locator.whereis(conv.id) do
-              new when is_pid(new) and new != pid -> new
-              _ -> Process.sleep(50) && nil
+          restarted =
+            try do
+              Wait.eventually(
+                fn ->
+                  case Locator.whereis(conv.id) do
+                    new when is_pid(new) and new != pid -> new
+                    _ -> nil
+                  end
+                end,
+                interval: 50,
+                message: "Horde to restart the machine"
+              )
+            rescue
+              ExUnit.AssertionError -> nil
             end
-          end)
-          |> then(&Process.put(:restarted, &1))
+
+          Process.put(:restarted, restarted)
         end)
 
       restarted = Process.get(:restarted)
@@ -247,6 +260,17 @@ defmodule SuperPi.ClusterConfigTest do
       conn(:post, "/v1/chat/completions", Jason.encode!(body))
       |> put_req_header("content-type", "application/json")
       |> Router.call(Router.init([]))
+    end
+
+    # A responder that reports `{:in_turn, pid}` and then holds the turn open until `:release`.
+    defp held_responder(test) do
+      fn _p, _c ->
+        send(test, {:in_turn, self()})
+
+        receive do
+          :release -> {:ok, Faults.text_msg("done")}
+        end
+      end
     end
 
     test "accepting toggles" do
@@ -305,10 +329,7 @@ defmodule SuperPi.ClusterConfigTest do
       {:ok, pid} =
         Locator.ensure_started(
           conv.id,
-          [
-            extensions: [],
-            llm_responder: fn _p, _c -> Process.sleep(700) && {:ok, Faults.text_msg("done")} end
-          ],
+          [extensions: [], llm_responder: held_responder(self())],
           supervision: :local
         )
 
@@ -317,12 +338,15 @@ defmodule SuperPi.ClusterConfigTest do
       Drain.resume()
 
       task = Task.async(fn -> Machine.submit(pid, "slow", timeout: 10_000) end)
-      Process.sleep(200)
+      assert_receive {:in_turn, llm}, 5_000
       assert conv.id in Drain.busy_conversations()
 
-      {micros, result} = :timer.tc(fn -> Drain.drain(5_000) end)
-      assert result == :drained
-      assert div(micros, 1000) >= 300
+      drain = Task.async(fn -> Drain.drain(5_000) end)
+      # The drain must wait for the running turn, so it cannot finish before the release.
+      assert Task.yield(drain, 300) == nil
+
+      send(llm, :release)
+      assert Task.await(drain, 5_000) == :drained
       assert {:ok, _} = Task.await(task, 5_000)
     end
 
@@ -332,18 +356,17 @@ defmodule SuperPi.ClusterConfigTest do
       {:ok, pid} =
         Locator.ensure_started(
           conv.id,
-          [
-            extensions: [],
-            llm_responder: fn _p, _c -> Process.sleep(1_500) && {:ok, Faults.text_msg("done")} end
-          ],
+          [extensions: [], llm_responder: held_responder(self())],
           supervision: :local
         )
 
       task = Task.async(fn -> Machine.submit(pid, "slow", timeout: 10_000) end)
-      Process.sleep(200)
+      assert_receive {:in_turn, llm}, 5_000
 
       assert {:timeout, ids} = Drain.drain(300)
       assert conv.id in ids
+
+      send(llm, :release)
       assert {:ok, _} = Task.await(task, 5_000)
     end
   end

@@ -212,12 +212,17 @@ defmodule SuperPi.Env.EnvDefectsTest do
       assert {:error, %{type: "tool_timeout"}} = result
 
       survivors =
-        Enum.reduce_while(1..10, nil, fn _, _ ->
-          case System.cmd("pgrep", ["-f", marker]) do
-            {_, 0} -> Process.sleep(100) && {:cont, :alive}
-            _ -> {:halt, :gone}
-          end
-        end)
+        try do
+          SuperPi.Testing.Wait.eventually(
+            fn -> match?({_, 1}, System.cmd("pgrep", ["-f", marker])) end,
+            interval: 100,
+            timeout: 1_000
+          )
+
+          :gone
+        rescue
+          ExUnit.AssertionError -> :alive
+        end
 
       assert survivors == :gone, "OS process `#{marker}` survived the timeout"
     end

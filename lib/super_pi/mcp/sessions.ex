@@ -12,6 +12,8 @@ defmodule SuperPi.MCP.Sessions do
   cannot fill memory.
   """
 
+  alias SuperPi.Clock
+
   @table :super_pi_mcp_sessions
   @default_ttl_ms 3_600_000
   @default_max 1_000
@@ -105,5 +107,5 @@ defmodule SuperPi.MCP.Sessions do
   end
 
   defp ttl, do: Application.get_env(:super_pi, :mcp_session_ttl_ms, @default_ttl_ms)
-  defp now, do: System.monotonic_time(:millisecond)
+  defp now, do: Clock.monotonic_ms()
 end

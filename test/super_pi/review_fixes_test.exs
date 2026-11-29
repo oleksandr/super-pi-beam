@@ -5,6 +5,8 @@ defmodule SuperPi.ReviewFixesTest do
   """
   use SuperPi.DataCase, async: false
 
+  import SuperPi.Testing.Wait, only: [eventually: 1, eventually: 2]
+
   alias SuperPi.AI.GeminiClient
   alias SuperPi.AI.Providers.{Anthropic, OpenAI}
   alias SuperPi.Conversation.Machine
@@ -21,20 +23,6 @@ defmodule SuperPi.ReviewFixesTest do
     Machine.submit(pid, text, Keyword.put_new(opts, :timeout, 10_000))
   catch
     :exit, reason -> {:exit, reason}
-  end
-
-  defp eventually(fun, tries \\ 300) do
-    cond do
-      fun.() ->
-        :ok
-
-      tries == 0 ->
-        flunk("condition never held")
-
-      true ->
-        Process.sleep(10)
-        eventually(fun, tries - 1)
-    end
   end
 
   defp machine_state(pid), do: pid |> Machine.get_state() |> elem(0)
@@ -260,7 +248,7 @@ defmodule SuperPi.ReviewFixesTest do
 
       executor = fn _name, %{"n" => n}, _ctx ->
         send(test_pid, {:executing, n})
-        Process.sleep(30_000)
+        SuperPi.Testing.Wait.hang()
       end
 
       {:ok, pid} =
@@ -411,9 +399,11 @@ defmodule SuperPi.ReviewFixesTest do
       test_pid = self()
 
       executor = fn _n, _a, _c ->
-        send(test_pid, :tool_started)
-        Process.sleep(1_500)
-        %{"output" => "slow"}
+        send(test_pid, {:tool_started, self()})
+
+        receive do
+          :release -> %{"output" => "slow"}
+        end
       end
 
       {:ok, pid} =
@@ -424,9 +414,10 @@ defmodule SuperPi.ReviewFixesTest do
         )
 
       turn = Task.async(fn -> submit(pid, "go") end)
-      assert_receive :tool_started, 5_000
+      assert_receive {:tool_started, tool}, 5_000
 
       assert conv.id in SuperPi.Drain.busy_conversations()
+      send(tool, :release)
       assert {:ok, _} = Task.await(turn, 10_000)
     end
 
@@ -468,7 +459,7 @@ defmodule SuperPi.ReviewFixesTest do
 
           eventually(
             fn -> match?({_, 1}, System.cmd("kill", ["-0", child], stderr_to_stdout: true)) end,
-            100
+            message: "the tool's child process to die"
           )
         end)
 

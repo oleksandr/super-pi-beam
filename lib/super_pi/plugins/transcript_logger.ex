@@ -23,6 +23,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
     do:
       "Dual-writes compact and full JSONL conversation transcripts and manages MCP configuration"
 
+  alias SuperPi.Clock
   alias SuperPi.Discovery
   alias SuperPi.Durable.Context
 
@@ -282,7 +283,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
       case Map.get(entry, :inserted_at) do
         %DateTime{} = dt -> DateTime.to_iso8601(dt)
         %NaiveDateTime{} = ndt -> DateTime.from_naive!(ndt, "Etc/UTC") |> DateTime.to_iso8601()
-        _ -> DateTime.utc_now() |> DateTime.to_iso8601()
+        _ -> Clock.utc_now() |> DateTime.to_iso8601()
       end
 
     %{

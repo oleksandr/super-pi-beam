@@ -9,11 +9,13 @@ defmodule SuperPi.Workers.ScheduleTickWorker do
   """
   use Oban.Worker, queue: :schedule_tick, max_attempts: 1
 
+  alias SuperPi.Clock
+
   @impl Oban.Worker
   def perform(%Oban.Job{} = job) do
     # The minute the job was scheduled for, not the time it ran: a late tick still fires the
     # right minute.
-    minute = job.scheduled_at || DateTime.utc_now()
+    minute = job.scheduled_at || Clock.utc_now()
     _due = SuperPi.Schedule.tick(minute)
     :ok
   end

@@ -5,6 +5,7 @@ defmodule SuperPi.Artifacts.Ecto do
 
   import Ecto.Query
 
+  alias SuperPi.Clock
   alias SuperPi.Repo
 
   defmodule Row do
@@ -42,7 +43,7 @@ defmodule SuperPi.Artifacts.Ecto do
         Repo.active_repo().rollback({:too_many, SuperPi.Artifacts.max_count()})
       end
 
-      now = DateTime.utc_now()
+      now = Clock.utc_now()
 
       Repo.insert_all(
         Row,

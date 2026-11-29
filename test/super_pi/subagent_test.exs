@@ -8,6 +8,7 @@ defmodule SuperPi.SubagentTest do
   use SuperPi.DataCase, async: false
 
   import Ecto.Query
+  import SuperPi.Testing.Wait, only: [eventually: 1]
 
   alias SuperPi.Auth
   alias SuperPi.Conversation.{Locator, Machine}
@@ -16,6 +17,7 @@ defmodule SuperPi.SubagentTest do
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.Plugins.Subagent
   alias SuperPi.TestSupport.Faults
+  alias SuperPi.Testing.Wait
 
   defp parent!(agent \\ %{}) do
     base = %{
@@ -89,14 +91,6 @@ defmodule SuperPi.SubagentTest do
 
   defp registered_machines,
     do: Enum.map(Locator.all(), fn {id, _pid} -> {:conversation_machine, id} end)
-
-  defp eventually(fun, tries \\ 300) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(10) && eventually(fun, tries - 1)
-    end
-  end
 
   defp machine_state(pid), do: pid |> Machine.get_state() |> elem(0)
 
@@ -369,7 +363,7 @@ defmodule SuperPi.SubagentTest do
     end
 
     test "a child that exceeds the timeout is failed and stopped" do
-      children_respond!(fn _p, _c -> Process.sleep(3_000) && {:ok, Faults.text_msg("late")} end)
+      children_respond!(fn _p, _c -> Wait.hang() end)
       before = registered_machines()
       conv = parent!()
 
@@ -696,9 +690,11 @@ defmodule SuperPi.SubagentTest do
       assert_receive {:child_running, slow_pid, _}, 5_000
       assert [%{status: "failed"}, %{status: "running"}] = subagent_tasks()
 
-      Process.sleep(200)
-      assert machine_state(pid) == :awaiting_children
-      assert task_status(generation_task(conv).id) == "waiting"
+      # The failed sibling must not wake the parent while the other child still runs.
+      Wait.stays(fn ->
+        machine_state(pid) == :awaiting_children and
+          task_status(generation_task(conv).id) == "waiting"
+      end)
 
       send(slow_pid, :release)
       assert {:ok, _} = Task.await(sub, 10_000)

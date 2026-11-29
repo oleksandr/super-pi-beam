@@ -195,4 +195,53 @@ defmodule SuperPi.Durable.TaskEngineTest do
       assert woken.sleep_until == nil
     end
   end
+
+  describe "reconcile_on_open! and cluster membership" do
+    alias SuperPi.Testing.Membership, as: FakeMembership
+
+    import Ecto.Query
+
+    setup do
+      FakeMembership.install!([])
+      :ok
+    end
+
+    defp running_task_owned_by(owner) do
+      conv = Storage.create_conversation!()
+      {:ok, task} = TaskEngine.create_task(conv.id, "pi.generation")
+      {:ok, _} = TaskEngine.start_task(task.id)
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [owner_node: owner])
+      {conv, task}
+    end
+
+    test "a running task of another node that is visible is left running" do
+      {conv, task} = running_task_owned_by("other@host")
+      FakeMembership.set_nodes([:other@host])
+
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      assert Repo.get!(TaskSchema, task.id).status == "running"
+    end
+
+    # A partition hides a live owner, so the other side resets its task (R1, fixed by T15). This
+    # pins the current behaviour of the membership check, not a desired one.
+    test "after a simulated partition the owner is not visible and its task is reset" do
+      {conv, task} = running_task_owned_by("other@host")
+      FakeMembership.set_nodes([:other@host])
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+
+      FakeMembership.set_nodes([])
+      assert [reset] = TaskEngine.reconcile_on_open!(conv.id)
+      assert reset.id == task.id
+      assert reset.status == "pending"
+      assert reset.attempt == 1
+    end
+
+    test "a task owned by this node is reset even when it is the only member" do
+      {conv, task} = running_task_owned_by(Atom.to_string(node()))
+      FakeMembership.set_nodes([node()])
+
+      assert [%{id: id, status: "pending"}] = TaskEngine.reconcile_on_open!(conv.id)
+      assert id == task.id
+    end
+  end
 end

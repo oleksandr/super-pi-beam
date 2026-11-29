@@ -12,6 +12,8 @@ defmodule SuperPi.UI.Pending do
 
   use GenServer
 
+  alias SuperPi.Clock
+
   @table :super_pi_ui_pending
   @ttl_ms 600_000
 
@@ -27,7 +29,7 @@ defmodule SuperPi.UI.Pending do
 
     :ets.insert(
       @table,
-      {{conversation_id, tool_call_id}, note, System.monotonic_time(:millisecond)}
+      {{conversation_id, tool_call_id}, note, Clock.monotonic_ms()}
     )
 
     :ok
@@ -43,7 +45,7 @@ defmodule SuperPi.UI.Pending do
   end
 
   defp sweep do
-    cutoff = System.monotonic_time(:millisecond) - @ttl_ms
+    cutoff = Clock.monotonic_ms() - @ttl_ms
     :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:<, :"$1", cutoff}], [true]}])
     :ok
   end

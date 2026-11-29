@@ -16,6 +16,8 @@ defmodule SuperPi.Plugins.AutoCommit do
   def lifecycle_effects, do: [:execute]
   require Logger
 
+  alias SuperPi.CommandRunner
+
   @doc """
   Plugin identifier.
   """
@@ -51,34 +53,31 @@ defmodule SuperPi.Plugins.AutoCommit do
 
   defp merge_in_progress?(ws) do
     File.exists?(Path.join(ws, ".git/MERGE_HEAD")) or
-      case System.cmd("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
-             cd: ws,
-             stderr_to_stdout: true
-           ) do
-        {_, 0} -> true
-        _ -> false
-      end
+      match?({:ok, %{exit: 0}}, git(ws, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]))
   end
 
   defp do_perform_commit(ws, summary, prefix) do
-    case System.cmd("git", ["status", "--porcelain"], cd: ws, stderr_to_stdout: true) do
-      {status, 0} when byte_size(status) > 0 ->
+    case git(ws, ["status", "--porcelain"]) do
+      {:ok, %{exit: 0, out: status}} when byte_size(status) > 0 ->
         # Stage all modifications
-        System.cmd("git", ["add", "-A"], cd: ws)
+        git(ws, ["add", "-A"])
 
         # Unstage sensitive files like .env so they are never auto-committed
-        System.cmd("git", ["reset", "-q", "HEAD", "--", ".env", ".env.*"], cd: ws)
+        git(ws, ["reset", "-q", "HEAD", "--", ".env", ".env.*"])
 
-        case System.cmd("git", ["diff", "--cached", "--quiet"], cd: ws) do
-          {_, 1} ->
+        case git(ws, ["diff", "--cached", "--quiet"]) do
+          {:ok, %{exit: 1}} ->
             msg = commit_message(summary, prefix)
 
-            case System.cmd("git", ["commit", "-m", msg], cd: ws, stderr_to_stdout: true) do
-              {_out, 0} ->
+            case git(ws, ["commit", "-m", msg]) do
+              {:ok, %{exit: 0}} ->
                 Logger.info("[AutoCommit] Successfully auto-committed changes: #{msg}")
 
-              {err, _} ->
+              {:ok, %{out: err}} ->
                 Logger.debug("[AutoCommit] Commit skipped or failed: #{String.trim(err)}")
+
+              {:error, reason} ->
+                Logger.debug("[AutoCommit] Commit skipped or failed: #{inspect(reason)}")
             end
 
           _ ->
@@ -91,6 +90,8 @@ defmodule SuperPi.Plugins.AutoCommit do
 
     :accept
   end
+
+  defp git(ws, args), do: CommandRunner.run(["git" | args], cd: ws)
 
   defp commit_message(summary, prefix) do
     assistant_text =

@@ -58,8 +58,11 @@ defmodule SuperPi.AI.OpenAIAuthTest do
     File.write!(command <> ".value", "first")
     assert {:ok, "first"} = Auth.token(command)
     File.write!(command <> ".value", "second")
-    Process.sleep(30)
-    assert {:ok, "second"} = Auth.token(command)
+
+    # Reading the token does not renew the cache entry, so polling waits out the 20 ms TTL.
+    SuperPi.Testing.Wait.eventually(fn -> Auth.token(command) == {:ok, "second"} end,
+      message: "the cache entry to expire"
+    )
   end
 
   test "does not cache JWTs near expiry and rejects expired JWTs", %{command: command} do

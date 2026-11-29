@@ -8,7 +8,8 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
   use ExUnit.Case, async: false
 
   alias SuperPi.AI.Providers.{Anthropic, OpenAI}
-  alias SuperPi.TestSupport.MockLLM
+  alias SuperPi.TestSupport.FakeLLMCase
+  alias SuperPi.Testing.FakeLLM
 
   @keys [
     :anthropic_api_key,
@@ -41,21 +42,15 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     :ok
   end
 
+  # `script` is a list of turns (`FakeLLM` steps), one per request.
   defp serve(provider, script) do
-    {url, agent} = MockLLM.start(script)
-
-    case provider do
-      :anthropic ->
-        Application.put_env(:super_pi, :anthropic_api_key, "sk-ant-test")
-        Application.put_env(:super_pi, :anthropic_base_url, url)
-
-      :openai ->
-        Application.put_env(:super_pi, :openai_api_key, "sk-test")
-        Application.put_env(:super_pi, :openai_base_url, url <> "/v1")
-    end
-
-    agent
+    fake = FakeLLMCase.start!(script: script)
+    FakeLLMCase.point!(fake, provider)
+    fake
   end
+
+  # An HTTP error with the given body.
+  defp http(status, body, opts \\ []), do: [{:status, status, [body: body] ++ opts}]
 
   defp payload(extra \\ %{}) do
     Map.merge(
@@ -190,12 +185,12 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
   describe "Anthropic" do
     test "text: request shape, content and usage" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_text(["Hel", "lo ", "there"]))}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["Hel", "lo ", "there"]))}]])
       {on_delta, deltas} = collect_deltas()
 
       assert {:ok, msg} = Anthropic.generate(payload(), on_delta: on_delta)
 
-      assert_receive {:llm_request, %{path: "/v1/messages", headers: headers, body: body}}
+      assert_receive {:fake_llm, :request, %{path: "/v1/messages", headers: headers, body: body}}
       assert headers["x-api-key"] == "sk-ant-test"
       assert headers["anthropic-version"] == "2023-06-01"
       assert body["model"] == "claude-sonnet-5-5"
@@ -226,7 +221,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "tool use: a tool_call block with id, name and parsed arguments" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_tool_use(), 11)}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_tool_use(), 11)}]])
       {on_delta, deltas} = collect_deltas()
       assert {:ok, msg} = Anthropic.generate(payload(), on_delta: on_delta)
 
@@ -245,7 +240,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "history: tool results are merged into one user message, thinking is dropped, images are mapped" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_text(["ok"]))}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["ok"]))}]])
 
       history = [
         %{
@@ -285,7 +280,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       ]
 
       assert {:ok, _} = Anthropic.generate(payload(%{messages: history}), [])
-      assert_receive {:llm_request, %{body: %{"messages" => [first, assistant, results]}}}
+      assert_receive {:fake_llm, :request, %{body: %{"messages" => [first, assistant, results]}}}
 
       assert [
                %{"type" => "text"},
@@ -324,7 +319,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "empty messages are not sent" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_text(["ok"]))}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["ok"]))}]])
 
       history = [
         %{
@@ -337,7 +332,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
       assert {:ok, _} = Anthropic.generate(payload(%{messages: history}), [])
 
-      assert_receive {:llm_request,
+      assert_receive {:fake_llm, :request,
                       %{
                         body: %{
                           "messages" => [%{"role" => "user", "content" => [%{"text" => "real"}]}]
@@ -346,34 +341,38 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "max_tokens, base URL and the anthropic/ prefix follow config" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_text(["ok"]))}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["ok"]))}]])
       Application.put_env(:super_pi, :anthropic_max_tokens, 1234)
       assert {:ok, _} = Anthropic.generate(payload(%{model: "anthropic/claude-opus-5-5"}), [])
 
-      assert_receive {:llm_request,
+      assert_receive {:fake_llm, :request,
                       %{body: %{"model" => "claude-opus-5-5", "max_tokens" => 1234}}}
     end
 
     test "a stream that arrives in tiny chunks gives the same message" do
-      serve(:anthropic, [{200, MockLLM.sse(anthropic_text(["Hel", "lo"]), 3)}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["Hel", "lo"]), 3)}]])
       assert {:ok, %{"content" => [%{"text" => "Hello"}]}} = Anthropic.generate(payload(), [])
     end
 
     test "error statuses" do
       serve(:anthropic, [
-        {401,
-         Jason.encode!(%{
-           "type" => "error",
-           "error" => %{"type" => "authentication_error", "message" => "invalid x-api-key"}
-         })},
-        {429, [{"retry-after", "7"}], "{}"},
-        {429, "{}"},
-        {400,
-         Jason.encode!(%{
-           "type" => "error",
-           "error" => %{"type" => "invalid_request_error", "message" => "max_tokens: too large"}
-         })},
-        {500, "upstream exploded"}
+        http(
+          401,
+          Jason.encode!(%{
+            "type" => "error",
+            "error" => %{"type" => "authentication_error", "message" => "invalid x-api-key"}
+          })
+        ),
+        http(429, "{}", retry_after: 7),
+        http(429, "{}"),
+        http(
+          400,
+          Jason.encode!(%{
+            "type" => "error",
+            "error" => %{"type" => "invalid_request_error", "message" => "max_tokens: too large"}
+          })
+        ),
+        http(500, "upstream exploded")
       ])
 
       assert {:error, {:http_error, 401, "invalid x-api-key"}} = Anthropic.generate(payload(), [])
@@ -387,39 +386,38 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "529 (overloaded) is a retry, like 429" do
-      # Plug cannot send 529, so a custom adapter returns it.
-      Application.put_env(:super_pi, :anthropic_api_key, "k")
-
-      Application.put_env(:super_pi, :ai_req_options,
-        adapter: fn req -> {req, Req.Response.new(status: 529, body: "")} end
-      )
-
+      # `FakeLLM` writes its own status line, so it can send 529, which Plug cannot.
+      serve(:anthropic, [[{:status, 529}]])
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
     test "a huge retry-after is capped" do
-      serve(:anthropic, [{429, [{"retry-after", "99999"}], "{}"}])
+      serve(:anthropic, [http(429, "{}", retry_after: 99_999)])
       assert {:retry_after, 60_000} = Anthropic.generate(payload(), [])
     end
 
     test "an overloaded error event in the stream is retried; another error event is an error" do
       serve(:anthropic, [
-        {200,
-         MockLLM.sse([
-           {"error",
-            %{
-              "type" => "error",
-              "error" => %{"type" => "overloaded_error", "message" => "Overloaded"}
-            }}
-         ])},
-        {200,
-         MockLLM.sse([
-           {"error",
-            %{
-              "type" => "error",
-              "error" => %{"type" => "invalid_request_error", "message" => "Bad"}
-            }}
-         ])}
+        [
+          {:raw,
+           FakeLLM.sse([
+             {"error",
+              %{
+                "type" => "error",
+                "error" => %{"type" => "overloaded_error", "message" => "Overloaded"}
+              }}
+           ])}
+        ],
+        [
+          {:raw,
+           FakeLLM.sse([
+             {"error",
+              %{
+                "type" => "error",
+                "error" => %{"type" => "invalid_request_error", "message" => "Bad"}
+              }}
+           ])}
+        ]
       ])
 
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
@@ -525,30 +523,34 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       }
 
       serve(:openai, [
-        {200,
-         MockLLM.sse([
-           %{"type" => "response.output_item.added", "output_index" => 0, "item" => call},
-           %{
-             "type" => "response.function_call_arguments.delta",
-             "output_index" => 0,
-             "delta" => call["arguments"]
-           },
-           %{"type" => "response.output_item.done", "output_index" => 0, "item" => call},
-           %{
-             "type" => "response.completed",
-             "response" => %{"usage" => %{"input_tokens" => 10, "output_tokens" => 5}}
-           }
-         ])},
-        {200,
-         MockLLM.sse([
-           %{"type" => "response.output_text.delta", "output_index" => 0, "delta" => "OK"},
-           %{"type" => "response.completed", "response" => %{}}
-         ])}
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{"type" => "response.output_item.added", "output_index" => 0, "item" => call},
+             %{
+               "type" => "response.function_call_arguments.delta",
+               "output_index" => 0,
+               "delta" => call["arguments"]
+             },
+             %{"type" => "response.output_item.done", "output_index" => 0, "item" => call},
+             %{
+               "type" => "response.completed",
+               "response" => %{"usage" => %{"input_tokens" => 10, "output_tokens" => 5}}
+             }
+           ])}
+        ],
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{"type" => "response.output_text.delta", "output_index" => 0, "delta" => "OK"},
+             %{"type" => "response.completed", "response" => %{}}
+           ])}
+        ]
       ])
 
       Application.put_env(:super_pi, :openai_max_tokens, 500)
       assert {:ok, first} = OpenAI.generate(payload(%{model: "gpt-6-astra"}), [])
-      assert_receive {:llm_request, %{path: "/v1/responses", body: first_body}}
+      assert_receive {:fake_llm, :request, %{path: "/v1/responses", body: first_body}}
       assert first_body["model"] == "gpt-6-astra"
       assert first_body["instructions"] == "You are a test agent.\n\nBe brief."
       assert first_body["max_output_tokens"] == 500
@@ -580,7 +582,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       assert {:ok, second} =
                OpenAI.generate(payload(%{model: "gpt-6-astra", messages: history}), [])
 
-      assert_receive {:llm_request, %{path: "/v1/responses", body: second_body}}
+      assert_receive {:fake_llm, :request, %{path: "/v1/responses", body: second_body}}
       assert Enum.at(second_body["input"], 1) == call
 
       assert Enum.at(second_body["input"], 2) == %{
@@ -594,18 +596,22 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "Responses error events return the provider's cause and retry only transient errors" do
       serve(:openai, [
-        {200,
-         MockLLM.sse([
-           %{
-             "type" => "error",
-             "code" => "context_length_exceeded",
-             "message" => "Context is too long"
-           }
-         ])},
-        {200,
-         MockLLM.sse([
-           %{"type" => "error", "code" => "rate_limit_exceeded", "message" => "Try later"}
-         ])}
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{
+               "type" => "error",
+               "code" => "context_length_exceeded",
+               "message" => "Context is too long"
+             }
+           ])}
+        ],
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{"type" => "error", "code" => "rate_limit_exceeded", "message" => "Try later"}
+           ])}
+        ]
       ])
 
       assert {:error,
@@ -624,17 +630,19 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "Responses output limits keep partial text and usage with a length stop reason" do
       serve(:openai, [
-        {200,
-         MockLLM.sse([
-           %{"type" => "response.output_text.delta", "delta" => "Partial answer"},
-           %{
-             "type" => "response.incomplete",
-             "response" => %{
-               "incomplete_details" => %{"reason" => "max_output_tokens"},
-               "usage" => %{"input_tokens" => 10, "output_tokens" => 20}
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{"type" => "response.output_text.delta", "delta" => "Partial answer"},
+             %{
+               "type" => "response.incomplete",
+               "response" => %{
+                 "incomplete_details" => %{"reason" => "max_output_tokens"},
+                 "usage" => %{"input_tokens" => 10, "output_tokens" => 20}
+               }
              }
-           }
-         ])}
+           ])}
+        ]
       ])
 
       assert {:ok, message} = OpenAI.generate(payload(%{model: "gpt-6-astra"}), [])
@@ -645,25 +653,31 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "sparse Responses done items preserve the streamed tool call" do
       serve(:openai, [
-        {200,
-         MockLLM.sse([
-           %{
-             "type" => "response.output_item.added",
-             "output_index" => 0,
-             "item" => %{"type" => "function_call", "call_id" => "server-call", "name" => "read"}
-           },
-           %{
-             "type" => "response.function_call_arguments.delta",
-             "output_index" => 0,
-             "delta" => ~s({"path":"README.md"})
-           },
-           %{
-             "type" => "response.output_item.done",
-             "output_index" => 0,
-             "item" => %{"type" => "function_call"}
-           },
-           %{"type" => "response.completed", "response" => %{}}
-         ])}
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{
+               "type" => "response.output_item.added",
+               "output_index" => 0,
+               "item" => %{
+                 "type" => "function_call",
+                 "call_id" => "server-call",
+                 "name" => "read"
+               }
+             },
+             %{
+               "type" => "response.function_call_arguments.delta",
+               "output_index" => 0,
+               "delta" => ~s({"path":"README.md"})
+             },
+             %{
+               "type" => "response.output_item.done",
+               "output_index" => 0,
+               "item" => %{"type" => "function_call"}
+             },
+             %{"type" => "response.completed", "response" => %{}}
+           ])}
+        ]
       ])
 
       assert {:ok, message} = OpenAI.generate(payload(%{model: "gpt-6-astra"}), [])
@@ -687,11 +701,13 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
         "gpt-6-sol" => "low"
       })
 
-      serve(:openai, [{200, MockLLM.sse([%{"type" => "response.completed", "response" => %{}}])}])
+      serve(:openai, [
+        [{:raw, FakeLLM.sse([%{"type" => "response.completed", "response" => %{}}])}]
+      ])
 
       assert OpenAI.handles?("astra-latest")
       assert {:ok, _} = OpenAI.generate(payload(%{model: "openai/astra-latest"}), [])
-      assert_receive {:llm_request, %{path: "/v1/responses", body: body}}
+      assert_receive {:fake_llm, :request, %{path: "/v1/responses", body: body}}
       assert body["model"] == "astra-latest"
       assert body["reasoning"] == %{"effort" => "high"}
       assert OpenAI.build_body(payload(%{model: "openai/gpt-6-sol"}))["reasoning_effort"] == "low"
@@ -736,7 +752,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "a token command authenticates GPT-6 Sol requests with compatible reasoning effort" do
-      serve(:openai, [{200, MockLLM.sse(openai_text(["ok"]))}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["ok"]))}]])
       Application.delete_env(:super_pi, :openai_api_key)
 
       command =
@@ -749,19 +765,21 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
       assert OpenAI.configured?()
       assert {:ok, _} = OpenAI.generate(payload(%{model: "gpt-6-sol"}), [])
-      assert_receive {:llm_request, %{headers: headers, body: body}}
+      assert_receive {:fake_llm, :request, %{headers: headers, body: body}}
       assert headers["authorization"] == "Bearer token-from-command"
       assert body["reasoning_effort"] == "none"
       assert body["model"] == "gpt-6-sol"
     end
 
     test "text: request shape, content and usage" do
-      serve(:openai, [{200, MockLLM.sse(openai_text(["Hel", "lo ", "there"]))}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["Hel", "lo ", "there"]))}]])
       {on_delta, deltas} = collect_deltas()
 
       assert {:ok, msg} = OpenAI.generate(payload(%{model: "gpt-5"}), on_delta: on_delta)
 
-      assert_receive {:llm_request, %{path: "/v1/chat/completions", headers: headers, body: body}}
+      assert_receive {:fake_llm, :request,
+                      %{path: "/v1/chat/completions", headers: headers, body: body}}
+
       assert headers["authorization"] == "Bearer sk-test"
       assert body["model"] == "gpt-5"
       assert body["stream"] == true
@@ -793,7 +811,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "tool call: id, name and parsed arguments" do
-      serve(:openai, [{200, MockLLM.sse(openai_tool_call())}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_tool_call())}]])
       assert {:ok, msg} = OpenAI.generate(payload(%{model: "gpt-5"}), [])
 
       assert [
@@ -810,7 +828,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "history: tool_calls, tool messages, images and no thinking" do
-      serve(:openai, [{200, MockLLM.sse(openai_text(["ok"]))}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["ok"]))}]])
 
       history = [
         %{
@@ -842,7 +860,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
                  []
                )
 
-      assert_receive {:llm_request,
+      assert_receive {:fake_llm, :request,
                       %{body: %{"messages" => [user, assistant_calls, tool, assistant_text]}}}
 
       assert [
@@ -867,13 +885,13 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "max tokens and json schema" do
-      serve(:openai, [{200, MockLLM.sse(openai_text(["{}"]))}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["{}"]))}]])
       Application.put_env(:super_pi, :openai_max_tokens, 500)
 
       assert {:ok, _} =
                OpenAI.generate(payload(%{model: "gpt-5", json_schema: %{"type" => "object"}}), [])
 
-      assert_receive {:llm_request, %{body: body}}
+      assert_receive {:fake_llm, :request, %{body: body}}
       assert body["max_completion_tokens"] == 500
 
       assert body["response_format"] == %{
@@ -883,7 +901,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "tiny chunks give the same message" do
-      serve(:openai, [{200, MockLLM.sse(openai_text(["Hel", "lo"]), 5)}])
+      serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["Hel", "lo"]), 5)}]])
 
       assert {:ok, %{"content" => [%{"text" => "Hello"}], "usage" => %{"input_tokens" => 21}}} =
                OpenAI.generate(payload(%{model: "gpt-5"}), [])
@@ -891,17 +909,22 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "error statuses" do
       serve(:openai, [
-        {401,
-         Jason.encode!(%{
-           "error" => %{
-             "message" => "Incorrect API key provided",
-             "type" => "invalid_request_error",
-             "code" => "invalid_api_key"
-           }
-         })},
-        {429, [{"retry-after", "3"}], Jason.encode!(%{"error" => %{"message" => "Rate limit"}})},
-        {404, Jason.encode!(%{"error" => %{"message" => "The model `gpt-9` does not exist"}})},
-        {503, "bad gateway"}
+        http(
+          401,
+          Jason.encode!(%{
+            "error" => %{
+              "message" => "Incorrect API key provided",
+              "type" => "invalid_request_error",
+              "code" => "invalid_api_key"
+            }
+          })
+        ),
+        http(429, Jason.encode!(%{"error" => %{"message" => "Rate limit"}}), retry_after: 3),
+        http(
+          404,
+          Jason.encode!(%{"error" => %{"message" => "The model `gpt-9` does not exist"}})
+        ),
+        http(503, "bad gateway")
       ])
 
       assert {:error, {:http_error, 401, "Incorrect API key provided"}} =
@@ -931,12 +954,12 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
   describe "truncated streams and in-stream errors (Kanban Tasks 51 and 56)" do
     test "an Anthropic stream cut in the middle of a tool call is retried and never returns the call" do
       cut = anthropic_tool_use() |> Enum.take(6)
-      serve(:anthropic, [{200, MockLLM.sse(cut)}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(cut)}]])
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
     test "an Anthropic stream with all its blocks but no message_stop is retried" do
-      serve(:anthropic, [{200, MockLLM.sse(Enum.drop(anthropic_text(["Hel", "lo"]), -1))}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(Enum.drop(anthropic_text(["Hel", "lo"]), -1))}]])
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
@@ -951,24 +974,30 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
             other
         end)
 
-      serve(:anthropic, [{200, MockLLM.sse(events)}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(events)}]])
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
     test "an OpenAI stream without [DONE] is retried" do
-      serve(:openai, [{200, MockLLM.sse(Enum.take(openai_tool_call(), 2))}])
+      serve(:openai, [[{:raw, FakeLLM.sse(Enum.take(openai_tool_call(), 2))}]])
       assert {:retry_after, 2_000} = OpenAI.generate(payload(%{model: "gpt-5"}), [])
     end
 
     test "an OpenAI error inside a 200 stream: server errors are retried, others are errors" do
       serve(:openai, [
-        {200,
-         MockLLM.sse([
-           openai_chunk(%{"content" => "Hi"}),
-           %{"error" => %{"message" => "The server had an error", "type" => "server_error"}}
-         ])},
-        {200,
-         MockLLM.sse([%{"error" => %{"message" => "Invalid", "type" => "invalid_request_error"}}])}
+        [
+          {:raw,
+           FakeLLM.sse([
+             openai_chunk(%{"content" => "Hi"}),
+             %{"error" => %{"message" => "The server had an error", "type" => "server_error"}}
+           ])}
+        ],
+        [
+          {:raw,
+           FakeLLM.sse([
+             %{"error" => %{"message" => "Invalid", "type" => "invalid_request_error"}}
+           ])}
+        ]
       ])
 
       assert {:retry_after, 2_000} = OpenAI.generate(payload(%{model: "gpt-5"}), [])
@@ -980,7 +1009,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
         anthropic_tool_use()
         |> Enum.reject(&match?({"content_block_delta", %{"index" => 1}}, &1))
 
-      serve(:anthropic, [{200, MockLLM.sse(events)}])
+      serve(:anthropic, [[{:raw, FakeLLM.sse(events)}]])
 
       assert {:ok, %{"content" => [_text, %{"type" => "tool_call", "arguments" => %{}}]}} =
                Anthropic.generate(payload(), [])

@@ -29,6 +29,7 @@ defmodule SuperPi.Conversation.Machine do
 
   require Logger
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.{Context, DeferredFlusher, Doc, Storage, TaskEngine}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.Env.SandboxRunner
@@ -772,7 +773,7 @@ defmodule SuperPi.Conversation.Machine do
         )
 
         if next_data.retry_count < 3 do
-          wake_at = DateTime.add(DateTime.utc_now(), delay_ms, :millisecond)
+          wake_at = DateTime.add(Clock.utc_now(), delay_ms, :millisecond)
 
           if next_data.active_task_id do
             next_data.active_task_id
@@ -1603,7 +1604,7 @@ defmodule SuperPi.Conversation.Machine do
   defp publish_live_state(%__MODULE__{conversation_id: conv_id} = data, status) do
     DeferredFlusher.stage_deferred("conversation", conv_id, "pi.live", %{
       "status" => status,
-      "updatedAt" => System.system_time(:millisecond)
+      "updatedAt" => Clock.system_ms()
     })
 
     Phoenix.PubSub.broadcast(
@@ -1719,7 +1720,7 @@ defmodule SuperPi.Conversation.Machine do
         "outputTokens" => cur_out + out_tok,
         "lastTurnInputTokens" => in_tok,
         "lastTurnOutputTokens" => out_tok,
-        "updatedAt" => System.system_time(:millisecond)
+        "updatedAt" => Clock.system_ms()
       }
 
       SuperPi.Durable.Doc.put_doc("conversation", conversation_id, "pi.usage", updated, seq)

@@ -268,7 +268,7 @@ defmodule SuperPi.Env.SandboxRunner do
 
       new_bytes > spill_limit ->
         spill_path =
-          Path.join(System.tmp_dir!(), "super_pi_spill_#{System.unique_integer([:positive])}.log")
+          Path.join(System.tmp_dir!(), "super_pi_spill_#{SuperPi.Id.unique()}.log")
 
         File.touch!(spill_path)
         File.chmod!(spill_path, 0o600)

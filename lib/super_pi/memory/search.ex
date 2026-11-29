@@ -37,6 +37,7 @@ defmodule SuperPi.Memory.Search do
 
   import Ecto.Query
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.Schemas.Memory
   alias SuperPi.Memory, as: M
   alias SuperPi.Memory.Search.{FTS5, Like, Tsvector}
@@ -107,7 +108,7 @@ defmodule SuperPi.Memory.Search do
           %{memory: note, text: if(max_raw > 0, do: rank / max_raw, else: 1.0)}
         end
 
-      results = entries |> rank(DateTime.utc_now()) |> Enum.take(limit)
+      results = entries |> rank(Clock.utc_now()) |> Enum.take(limit)
       {:ok, %{backend: backend.name(), degraded: degraded, words: words, results: results}}
     end
   end

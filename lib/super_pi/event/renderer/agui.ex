@@ -50,6 +50,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   """
   @behaviour SuperPi.Event.Renderer
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.Doc
   alias SuperPi.Event
 
@@ -452,7 +453,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   # --- Items ---
 
   defp item(type, fields),
-    do: Map.merge(fields, %{"type" => type, "timestamp" => System.system_time(:millisecond)})
+    do: Map.merge(fields, %{"type" => type, "timestamp" => Clock.system_ms()})
 
   defp custom(name, value), do: item("CUSTOM", %{"name" => name, "value" => value})
 

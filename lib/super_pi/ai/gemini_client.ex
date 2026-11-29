@@ -14,6 +14,12 @@ defmodule SuperPi.AI.GeminiClient do
   @default_gemini_model "gemini-3-flash-preview"
   @api_base "https://generativelanguage.googleapis.com/v1beta/models"
 
+  # `config :super_pi, :gemini_base_url` replaces the endpoint, like `:anthropic_base_url` and
+  # `:openai_base_url`. Tests point it at `SuperPi.Testing.FakeLLM`.
+  defp api_base do
+    String.trim_trailing(Application.get_env(:super_pi, :gemini_base_url, @api_base), "/")
+  end
+
   @doc """
   Returns the active Google Gemini API key from system environment or config.
   """
@@ -57,7 +63,7 @@ defmodule SuperPi.AI.GeminiClient do
       key ->
         model = normalize_gemini_model(Map.get(payload, :model, @default_gemini_model))
         on_delta = Keyword.get(opts, :on_delta, fn _ev -> :ok end)
-        url = "#{@api_base}/#{model}:streamGenerateContent?alt=sse"
+        url = "#{api_base()}/#{model}:streamGenerateContent?alt=sse"
         headers = [{"x-goog-api-key", key}]
         body = build_gemini_body(payload)
 

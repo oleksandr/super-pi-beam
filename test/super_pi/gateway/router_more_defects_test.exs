@@ -481,14 +481,19 @@ defmodule SuperPi.Gateway.RouterMoreDefectsTest do
       conv = Storage.create_conversation!()
       test_pid = self()
 
+      # The turn would finish only on `:release`, which the test never sends. A cancel kills it.
       responder = fn _p, ctx ->
+        send(test_pid, {:in_turn, self()})
         ctx[:emit_event].(%{"type" => "text_delta", "index" => 0, "delta" => "partial"})
-        Process.sleep(400)
-        send(test_pid, :turn_ran_to_completion)
-        {:ok, Faults.text_msg("partial")}
+
+        receive do
+          :release ->
+            send(test_pid, :turn_ran_to_completion)
+            {:ok, Faults.text_msg("partial")}
+        end
       end
 
-      start_machine(conv, llm_responder: responder)
+      machine = start_machine(conv, llm_responder: responder)
 
       assert %Plug.Conn{} =
                post(
@@ -497,9 +502,20 @@ defmodule SuperPi.Gateway.RouterMoreDefectsTest do
                  &closed_adapter/1
                )
 
-      refute_receive :turn_ran_to_completion,
-                     800,
-                     "turn kept running after the client disconnected"
+      # A turn that was not cancelled would hang in the responder, so the machine would never
+      # come back to :idle.
+      SuperPi.Testing.Wait.await_state(machine, :idle,
+        message: "the turn to be cancelled after the client disconnected"
+      )
+
+      refute_received :turn_ran_to_completion
+
+      # The responder may not have started at all, because the cancel came first.
+      receive do
+        {:in_turn, llm} -> SuperPi.Testing.Wait.await_down(llm)
+      after
+        0 -> :ok
+      end
     end
   end
 

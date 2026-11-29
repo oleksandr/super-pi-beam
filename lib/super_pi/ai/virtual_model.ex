@@ -10,6 +10,7 @@ defmodule SuperPi.AI.VirtualModel do
     across linear turns and allocates a fresh `UUIDv7` when a conversation forks.
   """
 
+  alias SuperPi.Clock
   alias SuperPi.Durable.Doc
   alias SuperPi.Durable.Storage
 
@@ -129,10 +130,10 @@ defmodule SuperPi.AI.VirtualModel do
           if is_binary(sess_id) and byte_size(sess_id) > 0 do
             sess_id
           else
-            Uniq.UUID.uuid7()
+            SuperPi.Id.uuid7()
           end
 
-        last_warmed = Map.get(curr, "lastWarmedAt") || System.system_time(:millisecond)
+        last_warmed = Map.get(curr, "lastWarmedAt") || Clock.system_ms()
 
         updated = %{
           "sessionId" => session_id,

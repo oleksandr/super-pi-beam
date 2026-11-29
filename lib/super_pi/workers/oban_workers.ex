@@ -106,6 +106,7 @@ defmodule SuperPi.Workers.SubagentWorker do
   """
   use Oban.Worker, queue: :subagents, max_attempts: 1
 
+  alias SuperPi.Clock
   alias SuperPi.Conversation.{Locator, Machine}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.Durable.TaskEngine
@@ -318,5 +319,5 @@ defmodule SuperPi.Workers.SubagentWorker do
     end
   end
 
-  defp now, do: System.monotonic_time(:millisecond)
+  defp now, do: Clock.monotonic_ms()
 end

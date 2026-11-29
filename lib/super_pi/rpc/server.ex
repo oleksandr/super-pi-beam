@@ -223,7 +223,7 @@ defmodule SuperPi.RPC.Server do
       {:error, :enoent} -> :ok
     end
 
-    tmp_dir = path <> ".d#{System.unique_integer([:positive])}"
+    tmp_dir = path <> ".d#{SuperPi.Id.unique()}"
     File.mkdir!(tmp_dir)
     File.chmod!(tmp_dir, 0o700)
     tmp_sock = Path.join(tmp_dir, "s")

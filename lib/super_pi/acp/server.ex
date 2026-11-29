@@ -47,6 +47,7 @@ defmodule SuperPi.ACP.Server do
 
   alias SuperPi.ACP.Session
   alias SuperPi.Auth
+  alias SuperPi.Clock
   alias SuperPi.Conversation.Machine
   alias SuperPi.Event
   alias SuperPi.Event.Renderer
@@ -194,7 +195,7 @@ defmodule SuperPi.ACP.Server do
           |> maybe_put("line", opts[:line])
           |> maybe_put("limit", opts[:limit])
 
-        Process.send_after(self(), {:fs_timeout, id}, @fs_timeout_ms)
+        Clock.send_after(self(), {:fs_timeout, id}, @fs_timeout_ms)
         st = put_in(st.pending[id], {:fs_read, from})
         {:noreply, send_request(st, id, "fs/read_text_file", params)}
     end

@@ -94,7 +94,7 @@ defmodule SuperPi.EnvTest do
             :timeout ->
               SandboxRunner.run_isolated(
                 fn ->
-                  Process.sleep(200)
+                  SuperPi.Testing.Wait.hang()
                 end,
                 timeout_ms: 20
               )

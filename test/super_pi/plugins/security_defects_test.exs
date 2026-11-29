@@ -306,12 +306,19 @@ defmodule SuperPi.Plugins.SecurityDefectsTest do
         config: [timeout_ms: 200]
       })
 
-      Process.sleep(300)
+      orphans = fn ->
+        {out, _} = System.cmd("pgrep", ["-f", "sleep #{marker}"], stderr_to_stdout: true)
+        String.trim(out)
+      end
 
-      {out, _} = System.cmd("pgrep", ["-f", "sleep #{marker}"], stderr_to_stdout: true)
+      try do
+        SuperPi.Testing.Wait.eventually(fn -> orphans.() == "" end, timeout: 2_000)
+      rescue
+        ExUnit.AssertionError -> :ok
+      end
 
-      assert String.trim(out) == "",
-             "orphaned `sleep #{marker}` is still running (pids: #{String.trim(out)})"
+      assert orphans.() == "",
+             "orphaned `sleep #{marker}` is still running (pids: #{orphans.()})"
     end
   end
 

@@ -1,9 +1,15 @@
 # A minimal MCP server over stdio for tests. Plain Elixir, no dependencies (OTP `:json`).
-# Tools: echo, fail (isError), slow (2 s), crash (exits with status 3). `tools/list` has two pages.
+# Tools: echo, fail (isError), slow (never answers), crash (exits with status 3). `tools/list` has two pages.
 defmodule FakeMCP do
   def run do
     # A banner on stdout is not JSON; a client must ignore it.
-    IO.puts("fake mcp server starting")
+    # The client may close the pipe first; that must not crash the script and spam the log.
+    try do
+      IO.puts("fake mcp server starting")
+    catch
+      _, _ -> :ok
+    end
+
     loop()
   end
 
@@ -80,12 +86,8 @@ defmodule FakeMCP do
   defp call(id, "fail", _),
     do: reply(id, %{"content" => [%{"type" => "text", "text" => "boom"}], "isError" => true})
 
-  defp call(id, "slow", _),
-    do:
-      (
-        Process.sleep(2_000)
-        reply(id, %{"content" => [%{"type" => "text", "text" => "late"}]})
-      )
+  # Never answers, and does not block the next request: the call hangs, the server stays usable.
+  defp call(_id, "slow", _), do: :ok
 
   defp call(_id, "crash", _), do: System.halt(3)
 
@@ -109,4 +111,6 @@ defmodule FakeMCP do
   defp send_json(map), do: IO.puts(IO.iodata_to_binary(:json.encode(map)))
 end
 
+# A closed pipe makes the script crash while it reports to a stderr the test console shows.
+Logger.configure(level: :none)
 FakeMCP.run()

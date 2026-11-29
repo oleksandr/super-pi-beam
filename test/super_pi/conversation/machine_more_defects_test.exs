@@ -15,6 +15,7 @@ defmodule SuperPi.Conversation.MachineMoreDefectsTest do
   alias SuperPi.Durable.{Context, Doc, Storage}
   alias SuperPi.Durable.Schemas.Task, as: TaskSchema
   alias SuperPi.TestSupport.Faults
+  alias SuperPi.Testing.Wait
 
   setup do
     Process.flag(:trap_exit, true)
@@ -35,35 +36,14 @@ defmodule SuperPi.Conversation.MachineMoreDefectsTest do
 
   # Waits until the machine holds the steer text. The machine answers a steer at once and stores
   # the text when the running step ends.
-  defp wait_for_steer(pid, tries \\ 200) do
-    {_state, data} = Machine.get_state(pid)
-
-    cond do
-      data.steer_messages != [] ->
-        :ok
-
-      tries == 0 ->
-        flunk("steer never reached the machine")
-
-      true ->
-        Process.sleep(5)
-        wait_for_steer(pid, tries - 1)
-    end
+  defp wait_for_steer(pid) do
+    Wait.eventually(
+      fn -> pid |> Machine.get_state() |> elem(1) |> Map.fetch!(:steer_messages) != [] end,
+      message: "the steer text to reach the machine"
+    )
   end
 
-  defp wait_for_state(pid, state, tries \\ 300) do
-    case Machine.get_state(pid) do
-      {^state, _} ->
-        :ok
-
-      _ when tries == 0 ->
-        flunk("machine never reached #{inspect(state)}")
-
-      _ ->
-        Process.sleep(5)
-        wait_for_state(pid, state, tries - 1)
-    end
-  end
+  defp wait_for_state(pid, state), do: Wait.await_state(pid, state)
 
   defp message_texts(conv_id) do
     {entries, _} = Context.visible_entries_with_graph(conv_id)

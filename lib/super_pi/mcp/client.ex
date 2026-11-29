@@ -17,6 +17,7 @@ defmodule SuperPi.MCP.Client do
   use GenServer
   require Logger
 
+  alias SuperPi.Clock
   alias SuperPi.MCP.Transport.{Stdio, StreamableHTTP}
 
   defstruct [
@@ -108,7 +109,7 @@ defmodule SuperPi.MCP.Client do
     params = %{"name" => tool, "arguments" => args}
     state = send_request(state, "tools/call", params, {:call, from})
     id = state.next_id - 1
-    Process.send_after(self(), {:call_timeout, id}, timeout)
+    Clock.send_after(self(), {:call_timeout, id}, timeout)
     {:noreply, state}
   end
 

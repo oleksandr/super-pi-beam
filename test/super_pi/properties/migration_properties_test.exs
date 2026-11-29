@@ -18,6 +18,15 @@ defmodule SuperPi.Properties.MigrationTest do
   @moduletag :migration
   @path Path.expand("../../../priv/repo/migrations", __DIR__)
 
+  # `Ecto.Migrator` compiles each migration file on every run, which prints a "redefining
+  # module" warning per file. Silence only that, and only while this module runs.
+  setup_all do
+    previous = Code.compiler_options()[:ignore_module_conflict]
+    Code.compiler_options(ignore_module_conflict: true)
+    on_exit(fn -> Code.compiler_options(ignore_module_conflict: previous) end)
+    :ok
+  end
+
   # Schema as comparable data: table names, columns and indexes.
   defp schema(repo, :sqlite) do
     {:ok, %{rows: tables}} =

@@ -51,6 +51,8 @@ defmodule SuperPi.Event do
   `PermissionOptionKind` values in `kind`: `allow_once`, `allow_always`, `reject_once`, `reject_always`.
   """
 
+  alias SuperPi.Clock
+
   defstruct [:type, :conversation_id, :turn_id, :timestamp_ms, data: %{}, v: 1]
 
   @type t :: %__MODULE__{
@@ -95,7 +97,7 @@ defmodule SuperPi.Event do
       type: Map.get(wire, "type"),
       conversation_id: Map.get(wire, "conversation_id"),
       turn_id: Map.get(wire, "turn_id"),
-      timestamp_ms: Map.get(wire, "timestamp_ms") || System.system_time(:millisecond),
+      timestamp_ms: Map.get(wire, "timestamp_ms") || Clock.system_ms(),
       data: Map.drop(wire, @envelope),
       v: Map.get(wire, "v") || 1
     }
@@ -319,7 +321,7 @@ defmodule SuperPi.Event do
       type: type,
       conversation_id: conv,
       turn_id: turn,
-      timestamp_ms: System.system_time(:millisecond),
+      timestamp_ms: Clock.system_ms(),
       data: data
     }
   end

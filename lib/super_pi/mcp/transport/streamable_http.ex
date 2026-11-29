@@ -358,7 +358,7 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
            exchange(
              :silent,
              ctx,
-             Map.put(init, "id", "reinit-#{System.unique_integer([:positive])}"),
+             Map.put(init, "id", "reinit-#{SuperPi.Id.unique()}"),
              nil
            ),
          session when is_binary(session) <- header(headers, "mcp-session-id"),

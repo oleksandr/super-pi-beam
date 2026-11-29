@@ -366,6 +366,126 @@ defmodule SuperPi.PluginsTest do
     end
   end
 
+  describe "shell plugins through the CommandRunner seam" do
+    alias SuperPi.Plugins.Hooks
+    alias SuperPi.Testing.CommandRunner, as: FakeRunner
+
+    setup do
+      FakeRunner.install!()
+      :ok
+    end
+
+    test "AutoCommit stages and commits with the scripted git results" do
+      FakeRunner.script(["git", "status"], {:ok, %{exit: 0, out: " M a.txt\n"}})
+      FakeRunner.script(["git", "diff"], {:ok, %{exit: 1, out: ""}})
+      FakeRunner.script(["git", "rev-parse"], {:ok, %{exit: 1, out: ""}})
+
+      ws = Path.join(System.tmp_dir!(), "no_such_ws_#{System.unique_integer([:positive])}")
+
+      assert :accept =
+               AutoCommit.after_run(%{last_assistant_text: "did it"}, %{
+                 workspace_root: ws,
+                 config: [commit_prefix: "[t]"]
+               })
+
+      argvs = FakeRunner.argvs()
+      assert ["git", "add", "-A"] in argvs
+      assert ["git", "commit", "-m", "[t] did it"] in argvs
+      assert Enum.all?(FakeRunner.calls(), fn {_, opts} -> opts[:cd] == ws end)
+    end
+
+    test "AutoCommit does not commit when git status is clean" do
+      FakeRunner.script(["git", "rev-parse"], {:ok, %{exit: 1, out: ""}})
+      FakeRunner.script(["git", "status"], {:ok, %{exit: 0, out: ""}})
+
+      assert :accept = AutoCommit.after_run(%{}, %{workspace_root: "/nonexistent-ws", config: []})
+      refute Enum.any?(FakeRunner.argvs(), &match?(["git", "commit" | _], &1))
+    end
+
+    test "AutoCommit skips a merge that git reports as in progress" do
+      FakeRunner.script(["git", "rev-parse"], {:ok, %{exit: 0, out: "abc\n"}})
+
+      assert :accept = AutoCommit.after_run(%{}, %{workspace_root: "/nonexistent-ws", config: []})
+      refute ["git", "status", "--porcelain"] in FakeRunner.argvs()
+    end
+
+    test "GitCheckpoint creates and stores a stash for a modifying tool" do
+      FakeRunner.script(["git", "stash", "create"], {:ok, %{exit: 0, out: "deadbeef\n"}})
+
+      assert :allow =
+               GitCheckpoint.before_tool("write", %{}, %{workspace_root: "/nonexistent-ws"})
+
+      assert ["git", "stash", "store", "-m", "SuperPi Checkpoint", "deadbeef"] in FakeRunner.argvs()
+    end
+
+    test "GitCheckpoint runs nothing for a read-only tool" do
+      assert :allow = GitCheckpoint.before_tool("read", %{}, %{workspace_root: "/nonexistent-ws"})
+      assert FakeRunner.calls() == []
+    end
+
+    test "InlineBash expands a command from the scripted output" do
+      FakeRunner.script(["sh", "-c", "echo 42"], {:ok, %{exit: 0, out: "forty-two\n"}})
+
+      assert {:transform, "n=forty-two", []} =
+               InlineBash.on_input("n=!{echo 42}", %{
+                 workspace_root: "/ws",
+                 config: [timeout_ms: 77]
+               })
+
+      assert [{["sh", "-c", "echo 42"], opts}] = FakeRunner.calls()
+      assert opts[:cd] == "/ws"
+      assert opts[:timeout] == 77
+    end
+
+    test "InlineBash reports a failing exit code and a timeout" do
+      FakeRunner.script(["sh", "-c", "bad"], {:ok, %{exit: 3, out: "oops"}})
+      FakeRunner.script(["sh", "-c", "slow"], {:error, :timeout})
+
+      assert {:transform, out, []} =
+               InlineBash.on_input("!{bad} !{slow}", %{workspace_root: "/ws"})
+
+      assert out =~ "[Command 'bad' failed with code 3: oops]"
+      assert out =~ "[Command 'slow' timed out after 15000ms]"
+    end
+
+    test "Hooks maps runner results to hook results" do
+      handler = %{"command" => "my-hook", "timeout" => 4}
+      FakeRunner.script(:any, {:ok, %{exit: 0, out: ~s({"decision":"allow"})}})
+
+      assert {:ok, %{"decision" => "allow"}} = Hooks.run_hook_command(handler, %{"a" => 1}, "/ws")
+
+      assert [{["sh" | _] = argv, opts}] = FakeRunner.calls()
+      assert List.last(argv) =~ "my-hook"
+      assert opts[:cd] == "/ws"
+      assert opts[:timeout] == 4_000
+      assert {"SUPER_PI_HOOK_IN", _} = List.keyfind(opts[:env], "SUPER_PI_HOOK_IN", 0)
+      assert opts[:stderr] == :inherit
+
+      FakeRunner.script(:any, {:ok, %{exit: 2, out: ""}})
+      assert {:error, {:exit_code, 2}} = Hooks.run_hook_command(handler, %{}, "/ws")
+
+      FakeRunner.script(:any, {:error, :timeout})
+      assert {:error, :hook_timeout} = Hooks.run_hook_command(handler, %{}, "/ws")
+    end
+
+    test "a blocked command parks the caller until it is released" do
+      FakeRunner.script(["sh", "-c", "wait"], :block)
+      test_pid = self()
+
+      task =
+        Task.async(fn ->
+          send(test_pid, :started)
+          InlineBash.on_input("!{wait}", %{workspace_root: "/ws"})
+        end)
+
+      assert_receive {:command_blocked, ["sh", "-c", "wait"]}
+      assert Task.yield(task, 0) == nil
+
+      FakeRunner.release({:ok, %{exit: 0, out: "done"}})
+      assert {:transform, "done", []} = Task.await(task)
+    end
+  end
+
   describe "Declarative Showcase Harnesses" do
     test "SuperPi.Harness.Code resolves all composed plugins with options" do
       exts = SuperPi.Harness.Code.extensions()

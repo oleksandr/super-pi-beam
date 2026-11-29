@@ -25,7 +25,7 @@ defmodule SuperPi.AI.VirtualModelDefectsTest do
       VirtualModel.ensure_provider_session!(conv.id, :anthropic, "claude-sonnet-4-5")
       first = Doc.snapshot("conversation", conv.id, "pi.provider")
 
-      Process.sleep(5)
+      SuperPi.Testing.Wait.advance_clock()
       VirtualModel.ensure_provider_session!(conv.id, :anthropic, "claude-sonnet-4-5")
       second = Doc.snapshot("conversation", conv.id, "pi.provider")
 

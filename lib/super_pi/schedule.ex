@@ -58,6 +58,7 @@ defmodule SuperPi.Schedule do
   require Logger
 
   alias SuperPi.Auth
+  alias SuperPi.Clock
   alias SuperPi.Conversation.{Locator, Machine}
   alias SuperPi.Durable.{Doc, Storage, TaskEngine}
   alias SuperPi.Durable.Schemas.{Conversation, Entry, Schedule}
@@ -94,7 +95,7 @@ defmodule SuperPi.Schedule do
     mode = Map.get(attrs, :mode, "fork")
     prompt = Map.get(attrs, :prompt)
     conv_id = Map.fetch!(attrs, :conversation_id)
-    now = Map.get(attrs, :now) || DateTime.utc_now()
+    now = Map.get(attrs, :now) || Clock.utc_now()
     zone = Map.get(attrs, :timezone) || "Etc/UTC"
 
     with :ok <- validate_prompt(prompt),
@@ -222,7 +223,7 @@ defmodule SuperPi.Schedule do
         from(s in Schedule,
           where: s.id == ^id and s.conversation_id == ^conversation_id and s.status != "cancelled"
         ),
-        set: [status: "cancelled", updated_at: DateTime.utc_now()]
+        set: [status: "cancelled", updated_at: Clock.utc_now()]
       )
 
     if count == 1, do: :ok, else: {:error, :not_found}
@@ -230,7 +231,7 @@ defmodule SuperPi.Schedule do
 
   @doc "Resumes a paused schedule: clears the failure count and computes the next fire."
   @spec resume(integer(), DateTime.t()) :: :ok | {:error, term()}
-  def resume(id, now \\ DateTime.utc_now()) do
+  def resume(id, now \\ Clock.utc_now()) do
     with %Schedule{status: "paused"} = s <- get(id),
          {:ok, next} <- next_fire(s, now) do
       Repo.update_all(from(x in Schedule, where: x.id == ^id),
@@ -380,7 +381,7 @@ defmodule SuperPi.Schedule do
     at =
       case DateTime.from_iso8601(to_string(args["received_at"])) do
         {:ok, dt, _} -> DateTime.truncate(dt, :second)
-        _ -> DateTime.truncate(DateTime.utc_now(), :second)
+        _ -> DateTime.truncate(Clock.utc_now(), :second)
       end
 
     {count, _} =
@@ -586,7 +587,7 @@ defmodule SuperPi.Schedule do
   """
   @spec note!(integer(), map()) :: :ok
   def note!(conversation_id, %{} = note) do
-    note = Map.put_new(note, "at", DateTime.to_iso8601(DateTime.utc_now()))
+    note = Map.put_new(note, "at", DateTime.to_iso8601(Clock.utc_now()))
 
     Storage.commit(fn seq ->
       doc =

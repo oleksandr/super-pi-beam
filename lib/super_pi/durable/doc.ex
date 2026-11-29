@@ -8,6 +8,7 @@ defmodule SuperPi.Durable.Doc do
   """
 
   import Ecto.Query
+  alias SuperPi.Clock
   alias SuperPi.Repo
   alias SuperPi.Durable.Schemas.{Conversation, Document, DocumentRevision}
 
@@ -175,7 +176,7 @@ defmodule SuperPi.Durable.Doc do
   # TTL bounds the damage of a read that races an invalidation.
 
   defp cache_put(key, value, seq, cached_at \\ nil) do
-    :ets.insert(@ets_table, {key, value, seq, cached_at || System.monotonic_time(:millisecond)})
+    :ets.insert(@ets_table, {key, value, seq, cached_at || Clock.monotonic_ms()})
   end
 
   defp cache_get(key) do
@@ -189,7 +190,7 @@ defmodule SuperPi.Durable.Doc do
             {:ok, value}
 
           ttl_ms ->
-            if System.monotonic_time(:millisecond) - cached_at < ttl_ms do
+            if Clock.monotonic_ms() - cached_at < ttl_ms do
               {:ok, value}
             else
               :ets.delete(@ets_table, key)

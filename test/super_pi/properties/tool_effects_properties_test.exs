@@ -36,7 +36,8 @@ defmodule SuperPi.Properties.ToolEffectsTest do
 
   property "the decision never loosens as the mode rises" do
     check all(
-            effects <- uniq_list_of(member_of(@effects), min_length: 1, max_length: 4),
+            effects <-
+              uniq_list_of(member_of(@effects), min_length: 1, max_length: 4, max_tries: 100),
             settings <- settings()
           ) do
       [plan, edits, auto] = Enum.map(@modes, &decide(effects, &1, settings))
@@ -57,7 +58,8 @@ defmodule SuperPi.Properties.ToolEffectsTest do
 
   property "network deny blocks any network effect in every mode, and the decision is deterministic" do
     check all(
-            effects <- uniq_list_of(member_of(@effects), min_length: 1, max_length: 4),
+            effects <-
+              uniq_list_of(member_of(@effects), min_length: 1, max_length: 4, max_tries: 100),
             mode <- member_of(@modes)
           ) do
       settings = %{"network" => "deny"}

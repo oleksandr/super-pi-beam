@@ -1,8 +1,58 @@
 # Super-Pi-BEAM
 
+[![Hex.pm](https://img.shields.io/hexpm/v/super_pi.svg)](https://hex.pm/packages/super_pi)
+[![Hex Docs](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/super_pi/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 **Super-Pi-BEAM** is a durable, fault-tolerant, general-purpose agent framework built on **Erlang/OTP 28** and **Elixir 1.20**. It implements an always-durable, crash-resilient agent architecture natively on the BEAM virtual machine.
 
-Four built-in harnesses show what the engine does. `super-pi-code` changes a repository and can undo the change. `super-pi-assistant` works with a person, reaches the web and third-party services, and has no filesystem. `super-pi-librarian` runs with no person present and remembers across sessions. `super-pi-planner` cannot write. Three optional capability blocks (web access, scheduling, durable memory) can join any harness. Every interface (OpenAI gateway, JSON-RPC, MCP, ACP, AG-UI, terminal) renders one typed event stream.
+Four built-in harnesses show what the engine does. `super-pi-code` changes a repository and can undo the change. `super-pi-assistant` works with a person, reaches the web and third-party services, and has no filesystem. `super-pi-librarian` runs with no person present and remembers across sessions. `super-pi-planner` cannot write. Three optional capability blocks (web access, scheduling, durable memory) can join any harness.
+
+Every interface renders the same typed event stream, so a harness works the same behind each one:
+
+| Interface | Use it to | Example client | Start |
+|---|---|---|---|
+| **OpenAI gateway** | Use Super-Pi as a model provider that runs the full agent loop | OpenCode, AI SDK, LiteLLM, `curl` | `bin/super-pi gateway 4000` |
+| **AG-UI** | Stream a run to a web front end: text, tool calls, live state, permission prompts | `@ag-ui/client`, CopilotKit, `examples/agui_client.exs` | `bin/super-pi gateway 4000` |
+| **ACP** | Run the agent inside an editor | Zed, JetBrains | `bin/super-pi acp` |
+| **MCP** | Give another agent Super-Pi's sandboxed tools | OpenCode and other MCP hosts | `bin/super-pi mcp`, or `POST /mcp` on the gateway |
+| **JSON-RPC** | Build a custom client or full-screen TUI with session control (open, watch, fork) | `examples/rpc_showcase_client.exs` | `bin/super-pi rpc` |
+| **Terminal** | Chat or run one prompt from a shell | `bin/super-pi chat`, `bin/super-pi run` | `bin/super-pi` |
+
+---
+
+## Contents
+
+- [Installation](#installation)
+- [Key Capabilities](#key-capabilities)
+- [Prerequisites & Setup](#prerequisites--setup)
+- [Recommended Harness Evaluation: OpenCode](#recommended-harness-evaluation-opencode)
+  - [Mode 1: Upstream Model Provider (OpenAI-Compatible HTTP Gateway)](#mode-1-upstream-model-provider-openai-compatible-http-gateway)
+  - [Mode 2: Native Model Context Protocol (MCP) Server](#mode-2-native-model-context-protocol-mcp-server)
+  - [JSON-RPC Server](#json-rpc-server)
+  - [MCP: Client and Server](#mcp-client-and-server)
+  - [The Event Stream (`SuperPi.Event`)](#the-event-stream-superpievent)
+  - [ACP: Use Super-Pi in Zed, JetBrains and Other Editors](#acp-use-super-pi-in-zed-jetbrains-and-other-editors)
+  - [AG-UI: Stream a Run to a Web Front End](#ag-ui-stream-a-run-to-a-web-front-end)
+- [Pluggable Harness Architecture (`SuperPi.Harness`)](#pluggable-harness-architecture-superpiharness)
+- [Alternative Demos & Interactive Modes](#alternative-demos--interactive-modes)
+- [Running the Property-Based Test Suite](#running-the-property-based-test-suite)
+- [Project Structure](#project-structure)
+- [License](#license)
+
+---
+
+## Installation
+
+Add `super_pi` to your list of dependencies in `mix.exs`:
+
+```elixir
+def deps do
+  [
+    {:super_pi, "~> 0.1.0"}
+  ]
+end
+```
 
 ---
 
@@ -37,7 +87,7 @@ Four built-in harnesses show what the engine does. `super-pi-code` changes a rep
    - JSON-RPC 2.0 server with `K = 2` ack-clocked backpressure (`session.watch` / `session.ack`) for external clients.
 
 7. **One Typed Event Stream, Many Interfaces (`SuperPi.Event`)**:
-   - The conversation machine publishes typed events (`turn_started`, `text_delta`, `tool_started`, `permission_request`, `turn_completed`, and more). Each interface renders them through a pure state machine (`SuperPi.Event.Renderer`): OpenAI SSE, JSON-RPC, the chat terminal, **ACP** (editors such as Zed and JetBrains), and **AG-UI** (web front ends). See *Interfaces*.
+   - The conversation machine publishes typed events (`turn_started`, `text_delta`, `tool_started`, `permission_request`, `turn_completed`, and more). Each interface renders them through a pure state machine (`SuperPi.Event.Renderer`): OpenAI SSE, JSON-RPC, the chat terminal, **ACP** (editors such as Zed and JetBrains), and **AG-UI** (web front ends, with a live terminal client in `examples/agui_client.exs`). See *Interfaces*.
 
 8. **Human Approval Without Blocking the Machine**:
    - A blocked tool call can ask a person. The question travels as a `permission_request` event, and the answer decides the call. With no client to ask, the call stays blocked, with the same message as before. See *Permissions and Remote Modes*.
@@ -453,7 +503,56 @@ The Gateway also serves [AG-UI](https://docs.ag-ui.com) over Server-Sent Events.
 
 Mapping: `text_delta` becomes `TEXT_MESSAGE_START` and `TEXT_MESSAGE_CONTENT`. `thinking_delta` becomes the `REASONING_*` events. `toolcall_delta` becomes `TOOL_CALL_START` and `TOOL_CALL_ARGS`. `tool_started` becomes `TOOL_CALL_END`, because in AG-UI that event means *arguments complete*. `tool_completed` becomes `TOOL_CALL_RESULT`. The turn events become `RUN_STARTED`, `RUN_FINISHED` and `RUN_ERROR`. `compaction_completed` becomes `MESSAGES_SNAPSHOT`. `permission_request` and `ui_request` become `CUSTOM` events.
 
-State goes out as `STATE_SNAPSHOT` (status, mode, model, usage, plan, pending permission) and then `STATE_DELTA` events, JSON Patch computed in the renderer. The durable document layer does not give a patch stream: only `pi.agent` keeps ops, and `pi.live` and `pi.usage` do not. After a disconnect, `GET .../events` sends a fresh snapshot. The snapshot covers whatever the gap lost. There is no ack window as in the JSON-RPC server: SSE is one-way, and a failed write cancels the turn. Deltas within about 16 ms merge into one content event. A client is in `examples/agui_client.exs`.
+State goes out as `STATE_SNAPSHOT` (status, mode, model, usage, plan, pending permission) and then `STATE_DELTA` events, JSON Patch computed in the renderer. The durable document layer does not give a patch stream: only `pi.agent` keeps ops, and `pi.live` and `pi.usage` do not. After a disconnect, `GET .../events` sends a fresh snapshot. The snapshot covers whatever the gap lost. There is no ack window as in the JSON-RPC server: SSE is one-way, and a failed write cancels the turn. Deltas within about 16 ms merge into one content event.
+
+#### Try it: a live AG-UI terminal client
+
+`examples/agui_client.exs` is a terminal front end for this stream. It shows what a web app gets from `/agui/v1`:
+
+- streamed text and reasoning
+- tool calls as cards (arguments, run time, result)
+- a plan checklist, status and token usage, from a client-side state store (`STATE_SNAPSHOT` plus `STATE_DELTA` applied as JSON Patch)
+- permission requests, `ask_question` prompts, notices and subagents (`CUSTOM` events), answered through `/input`
+- a summary per run, with a tally of the AG-UI events received
+
+Use two terminals in the repository root.
+
+```bash
+# Terminal 1: gateway. Needs a provider key (for example GEMINI_API_KEY) or SUPER_PI_OPENAI_*.
+bin/super-pi gateway 4000
+
+# Terminal 2: one run, or a REPL (no argument: every line is a run on one thread)
+mise exec -- mix run examples/agui_client.exs "what is 15 plus 27?"
+mise exec -- mix run examples/agui_client.exs
+```
+
+A prompt that shows most event types: `Plan three steps with the todo tool, list the files here, read mix.exs, then ask me with ask_question which dependency to explain.` Answer a permission or question box with its number.
+
+**Without an API key**, start the gateway with the echo provider. It replies `Echo: <prompt>`, so you see the run, state and summary output but no tools:
+
+```bash
+SUPER_PI_SQLITE_PATH=/tmp/agui-mock.db mise exec -- mix run --no-halt -e '
+Application.put_env(:super_pi, :mock_llm, true)
+{:ok, _} = Supervisor.start_child(SuperPi.Supervisor, {SuperPi.Gateway.Server, port: 4000})
+Process.sleep(:infinity)'
+```
+
+**See the raw protocol**: `SUPER_PI_RAW=1` prints each SSE frame before the line it produced. Or use curl:
+
+```bash
+curl -N -X POST http://127.0.0.1:4000/agui/v1/run -H 'content-type: application/json' \
+  -d '{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"hi"}]}'
+```
+
+| Variable | Default | Effect |
+|---|---|---|
+| `SUPER_PI_URL` | `http://127.0.0.1:4000` | Gateway base URL |
+| `SUPER_PI_GATEWAY_TOKEN` | none | Bearer token |
+| `SUPER_PI_THREAD` | fresh id | Reuse to continue a conversation |
+| `SUPER_PI_HARNESS`, `SUPER_PI_MODE` | server default | `forwardedProps.harness`, `forwardedProps.executionMode` |
+| `SUPER_PI_RAW` | off | `1` prints raw frames |
+
+If the client prints `connection refused`, the gateway is not up yet. Wait for its `Running SuperPi.Gateway.Router` log line.
 
 ## Pluggable Harness Architecture (`SuperPi.Harness`)
 
@@ -733,7 +832,7 @@ A provider owns one model API. `SuperPi.AI.Providers` picks the provider for a m
 | Anthropic | `claude-*`, `anthropic/*` | `ANTHROPIC_API_KEY` | Messages API. Extended thinking is **off**; thinking blocks in the history are dropped. `--json-schema` is ignored. Not tested against the live API. |
 | OpenAI | `gpt-*`, `o1*`, `o3*`, `o4*`, `openai/*` | `OPENAI_API_KEY` | Chat Completions, except GPT-6 Astra uses Responses for tool calls. `openai_base_url` points it at a compatible server (Azure OpenAI, vLLM, Ollama, a proxy). |
 
-Anthropic and OpenAI settings are `anthropic_base_url`, `anthropic_models`, `anthropic_max_tokens` (default 8192), `anthropic_version`, `openai_base_url`, `openai_models` and `openai_max_tokens`. A model is listed in `/v1/models` and the CLI only when its provider has a key.
+Anthropic and OpenAI settings are `anthropic_base_url`, `anthropic_models`, `anthropic_max_tokens` (default 8192), `anthropic_version`, `openai_base_url`, `openai_models` and `openai_max_tokens`. `gemini_base_url` replaces the Gemini endpoint (default `https://generativelanguage.googleapis.com/v1beta/models`). A model is listed in `/v1/models` and the CLI only when its provider has a key.
 
 For an OpenAI-compatible gateway with short-lived bearer tokens, set `SUPER_PI_OPENAI_MODEL`, `SUPER_PI_OPENAI_BASE_URL` (including `/v1`), and `SUPER_PI_OPENAI_AUTH_COMMAND` (the path to an executable that prints the token to stdout). These shell settings apply outside the test environment. `OPENAI_API_KEY` takes precedence when set.
 
@@ -1070,7 +1169,7 @@ mise exec -- mix run examples/acp_client.exs "list the files in this directory"
 ```
 
 ### 5. AG-UI Client
-Needs a running gateway (`bin/super-pi gateway 4000`). Posts a run, prints text, tool calls and state changes from the SSE stream, and answers a permission request through the input route:
+A terminal front end for the AG-UI stream: tool cards, plan checklist, live state, permission prompts. Needs a running gateway (`bin/super-pi gateway 4000`), or the echo-provider gateway for a run with no API key. Setup and options are in *AG-UI: Try it*.
 
 ```bash
 mise exec -- mix run examples/agui_client.exs "what is 15 plus 27?"
@@ -1213,7 +1312,7 @@ lib/
 │       └── schedule_workers.ex    # Cron tick and scheduled run workers
 examples/
 ├── acp_client.exs                 # Minimal ACP client: starts `bin/super-pi acp`, prompts, answers permissions
-├── agui_client.exs                # Minimal AG-UI client for the gateway
+├── agui_client.exs                # Terminal AG-UI client for the gateway
 ├── gemini_live_demo.exs           # Live Gemini 3 Flash tool-calling demo
 ├── interactive_tui.exs            # Interactive Owl TUI loop
 └── rpc_showcase_client.exs        # External JSON-RPC 2.0 client showcase
