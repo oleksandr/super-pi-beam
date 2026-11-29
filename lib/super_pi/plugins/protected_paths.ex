@@ -203,7 +203,7 @@ defmodule SuperPi.Plugins.ProtectedPaths do
       end
 
     env_patterns =
-      case System.get_env("PROTECTED_PATHS") do
+      case SuperPi.Config.env("PROTECTED_PATHS") do
         nil ->
           []
 

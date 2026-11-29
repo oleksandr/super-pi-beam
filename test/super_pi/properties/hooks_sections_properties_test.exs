@@ -6,7 +6,7 @@ defmodule SuperPi.Properties.HooksSectionsTest do
   unrelated sections a conversation holds, one run must leave at most one current section, no
   old one, and every unrelated section in its place.
   """
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   use ExUnitProperties
 
   alias SuperPi.Durable.Storage

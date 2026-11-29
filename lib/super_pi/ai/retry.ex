@@ -79,5 +79,5 @@ defmodule SuperPi.AI.Retry do
     end
   end
 
-  defp config(key, default), do: Application.get_env(:super_pi, key, default)
+  defp config(key, default), do: SuperPi.Config.get(key, default)
 end

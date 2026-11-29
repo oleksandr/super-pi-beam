@@ -43,7 +43,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
   @impl true
   def handles?(model) do
     String.starts_with?(model, ["gpt-", "chatgpt-", "openai/", "o1", "o3", "o4"]) or
-      normalize_model(model) in Application.get_env(:super_pi, :openai_models, @default_models)
+      normalize_model(model) in SuperPi.Config.get(:openai_models, @default_models)
   end
 
   @impl true
@@ -57,7 +57,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
 
   @impl true
   def models do
-    list = Application.get_env(:super_pi, :openai_models, @default_models)
+    list = SuperPi.Config.get(:openai_models, @default_models)
     Enum.map(list, &%{"id" => &1, "label" => &1})
   end
 
@@ -72,8 +72,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
         model = normalize_model(to_string(Map.get(payload, :model)))
 
         {path, body} =
-          if model in Application.get_env(
-               :super_pi,
+          if model in SuperPi.Config.get(
                :openai_responses_models,
                @default_responses_models
              ) do
@@ -121,7 +120,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
   end
 
   defp put_reasoning_effort(body, model, api, override) do
-    efforts = Application.get_env(:super_pi, :openai_reasoning_effort, @default_reasoning_effort)
+    efforts = SuperPi.Config.get(:openai_reasoning_effort, @default_reasoning_effort)
 
     case override || Map.get(efforts, normalize_model(model)) do
       nil -> body
@@ -257,7 +256,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
   end
 
   defp put_max_tokens(body, field) do
-    case Application.get_env(:super_pi, :openai_max_tokens) do
+    case SuperPi.Config.get(:openai_max_tokens) do
       n when is_integer(n) and n > 0 -> Map.put(body, field, n)
       _ -> body
     end
@@ -383,9 +382,9 @@ defmodule SuperPi.AI.Providers.OpenAI do
   end
 
   defp static_api_key,
-    do: Application.get_env(:super_pi, :openai_api_key) || System.get_env("OPENAI_API_KEY")
+    do: SuperPi.Config.get(:openai_api_key) || SuperPi.Config.env("OPENAI_API_KEY")
 
-  defp auth_command, do: Application.get_env(:super_pi, :openai_auth_command)
+  defp auth_command, do: SuperPi.Config.get(:openai_auth_command)
 
   defp command_api_key do
     case auth_command() do
@@ -397,5 +396,5 @@ defmodule SuperPi.AI.Providers.OpenAI do
     end
   end
 
-  defp base_url, do: Application.get_env(:super_pi, :openai_base_url, "https://api.openai.com/v1")
+  defp base_url, do: SuperPi.Config.get(:openai_base_url, "https://api.openai.com/v1")
 end

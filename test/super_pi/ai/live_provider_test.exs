@@ -11,9 +11,10 @@ defmodule SuperPi.AI.LiveProviderTest do
   Each block skips without its key. The Anthropic and OpenAI blocks have never run with a real key.
   Set `ANTHROPIC_LIVE_MODEL` or `OPENAI_LIVE_MODEL` to test another model.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.AI.Providers
+  alias SuperPi.Testing.Config, as: TestConfig
 
   @moduletag :live
   @moduletag timeout: 120_000
@@ -26,7 +27,7 @@ defmodule SuperPi.AI.LiveProviderTest do
     end
 
     test "resolves, generates text and streams deltas" do
-      Application.put_env(:super_pi, :mock_llm, false)
+      TestConfig.put(:mock_llm, false)
       assert {:ok, provider, model} = Providers.resolve("gemini-3-flash-preview")
       assert provider == SuperPi.AI.Providers.Gemini
 

@@ -1,5 +1,5 @@
 defmodule SuperPi.ToolsAndCodeModeTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   use ExUnitProperties
 
   alias SuperPi.CodeMode.Journal

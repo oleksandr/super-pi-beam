@@ -1,5 +1,5 @@
 defmodule SuperPi.BinScriptTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   setup do
     dir = Path.join(System.tmp_dir!(), "bin_script_#{System.unique_integer([:positive])}")

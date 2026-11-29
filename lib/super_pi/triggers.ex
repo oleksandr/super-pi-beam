@@ -41,7 +41,7 @@ defmodule SuperPi.Triggers do
   @note_payload_chars 500
 
   @doc "Maximum body size in bytes."
-  def max_bytes, do: Application.get_env(:super_pi, :trigger_max_bytes, @default_max_bytes)
+  def max_bytes, do: SuperPi.Config.get(:trigger_max_bytes, @default_max_bytes)
 
   @doc """
   Handles a delivery for `token`. Reads the body itself, so call it before `Plug.Parsers`.

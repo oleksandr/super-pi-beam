@@ -5,40 +5,18 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
   (text, tool calls, usage, errors). It does not prove behavior against the live APIs; see
   `live_provider_test.exs`.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.AI.Providers.{Anthropic, OpenAI}
+  alias SuperPi.Testing.Config, as: TestConfig
   alias SuperPi.TestSupport.FakeLLMCase
   alias SuperPi.Testing.FakeLLM
 
-  @keys [
-    :anthropic_api_key,
-    :anthropic_base_url,
-    :anthropic_max_tokens,
-    :openai_api_key,
-    :openai_auth_command,
-    :openai_base_url,
-    :openai_models,
-    :openai_responses_models,
-    :openai_reasoning_effort,
-    :openai_max_tokens,
-    :ai_req_options
-  ]
-
   setup do
-    saved = Enum.map(@keys, &{&1, Application.fetch_env(:super_pi, &1)})
-    Application.delete_env(:super_pi, :openai_auth_command)
-    Application.delete_env(:super_pi, :openai_models)
-    System.delete_env("ANTHROPIC_API_KEY")
-    System.delete_env("OPENAI_API_KEY")
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {k, {:ok, v}} -> Application.put_env(:super_pi, k, v)
-        {k, :error} -> Application.delete_env(:super_pi, k)
-      end)
-    end)
-
+    TestConfig.delete(:openai_auth_command)
+    TestConfig.delete(:openai_models)
+    TestConfig.delete_env("ANTHROPIC_API_KEY")
+    TestConfig.delete_env("OPENAI_API_KEY")
     :ok
   end
 
@@ -342,7 +320,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "max_tokens, base URL and the anthropic/ prefix follow config" do
       serve(:anthropic, [[{:raw, FakeLLM.sse(anthropic_text(["ok"]))}]])
-      Application.put_env(:super_pi, :anthropic_max_tokens, 1234)
+      TestConfig.put(:anthropic_max_tokens, 1234)
       assert {:ok, _} = Anthropic.generate(payload(%{model: "anthropic/claude-opus-5-5"}), [])
 
       assert_receive {:fake_llm, :request,
@@ -427,8 +405,8 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "a refused connection is a retry, not a crash" do
-      Application.put_env(:super_pi, :anthropic_api_key, "k")
-      Application.put_env(:super_pi, :anthropic_base_url, "http://127.0.0.1:1")
+      TestConfig.put(:anthropic_api_key, "k")
+      TestConfig.put(:anthropic_base_url, "http://127.0.0.1:1")
       assert {:retry_after, 2_000} = Anthropic.generate(payload(), [])
     end
 
@@ -441,8 +419,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       assert Anthropic.handles?("claude-sonnet-5-5") and Anthropic.handles?("anthropic/claude-x")
       refute Anthropic.handles?("gpt-5")
       assert "claude-sonnet-5-5" in Enum.map(Anthropic.models(), & &1["id"])
-      Application.put_env(:super_pi, :anthropic_models, ["claude-custom"])
-      on_exit(fn -> Application.delete_env(:super_pi, :anthropic_models) end)
+      TestConfig.put(:anthropic_models, ["claude-custom"])
       assert Enum.map(Anthropic.models(), & &1["id"]) == ["claude-custom"]
     end
   end
@@ -550,7 +527,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
         ]
       ])
 
-      Application.put_env(:super_pi, :openai_max_tokens, 500)
+      TestConfig.put(:openai_max_tokens, 500)
       assert {:ok, first} = OpenAI.generate(payload(%{model: "gpt-6-astra"}), [])
       assert_receive {:fake_llm, :request, %{path: "/v1/responses", body: first_body}}
       assert first_body["model"] == "gpt-6-astra"
@@ -695,10 +672,10 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
     end
 
     test "gateway aliases can select Responses and reasoning effort through configuration" do
-      Application.put_env(:super_pi, :openai_models, ["astra-latest"])
-      Application.put_env(:super_pi, :openai_responses_models, ["astra-latest"])
+      TestConfig.put(:openai_models, ["astra-latest"])
+      TestConfig.put(:openai_responses_models, ["astra-latest"])
 
-      Application.put_env(:super_pi, :openai_reasoning_effort, %{
+      TestConfig.put(:openai_reasoning_effort, %{
         "astra-latest" => "high",
         "gpt-6-sol" => "low"
       })
@@ -755,7 +732,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "a token command authenticates GPT-6 Sol requests with compatible reasoning effort" do
       serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["ok"]))}]])
-      Application.delete_env(:super_pi, :openai_api_key)
+      TestConfig.delete(:openai_api_key)
 
       command =
         Path.join(System.tmp_dir!(), "super_pi_auth_#{System.unique_integer([:positive])}")
@@ -763,7 +740,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       File.write!(command, "#!/bin/sh\nprintf token-from-command")
       File.chmod!(command, 0o700)
       on_exit(fn -> File.rm(command) end)
-      Application.put_env(:super_pi, :openai_auth_command, command)
+      TestConfig.put(:openai_auth_command, command)
 
       assert OpenAI.configured?()
       assert {:ok, _} = OpenAI.generate(payload(%{model: "gpt-6-sol"}), [])
@@ -888,7 +865,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
 
     test "max tokens and json schema" do
       serve(:openai, [[{:raw, FakeLLM.sse(openai_text(["{}"]))}]])
-      Application.put_env(:super_pi, :openai_max_tokens, 500)
+      TestConfig.put(:openai_max_tokens, 500)
 
       assert {:ok, _} =
                OpenAI.generate(payload(%{model: "gpt-5", json_schema: %{"type" => "object"}}), [])
@@ -1067,7 +1044,7 @@ defmodule SuperPi.AI.AnthropicOpenAITest do
       {:ok, listener} = :gen_tcp.listen(0, [])
       {:ok, port} = :inet.port(listener)
       :gen_tcp.close(listener)
-      Application.put_env(:super_pi, :anthropic_base_url, "http://127.0.0.1:#{port}")
+      TestConfig.put(:anthropic_base_url, "http://127.0.0.1:#{port}")
 
       result = Anthropic.generate(payload(), [])
       assert FakeLLM.requests(fake) == []

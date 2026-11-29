@@ -17,19 +17,19 @@ defmodule SuperPi.AI.GeminiClient do
   # `config :super_pi, :gemini_base_url` replaces the endpoint, like `:anthropic_base_url` and
   # `:openai_base_url`. Tests point it at `SuperPi.Testing.FakeLLM`.
   defp api_base do
-    String.trim_trailing(Application.get_env(:super_pi, :gemini_base_url, @api_base), "/")
+    String.trim_trailing(SuperPi.Config.get(:gemini_base_url, @api_base), "/")
   end
 
   @doc """
   Returns the active Google Gemini API key from system environment or config.
   """
   def api_key do
-    case System.get_env("GEMINI_API_KEY") do
+    case SuperPi.Config.env("GEMINI_API_KEY") do
       key when is_binary(key) and key != "" ->
         key
 
       _ ->
-        case Application.get_env(:super_pi, :gemini_api_key) do
+        case SuperPi.Config.get(:gemini_api_key) do
           key when is_binary(key) and key != "" -> key
           _ -> nil
         end
@@ -40,7 +40,7 @@ defmodule SuperPi.AI.GeminiClient do
   Returns true if a valid Gemini API key is configured and not running under mock LLM mode.
   """
   def configured? do
-    if Application.get_env(:super_pi, :mock_llm, false) do
+    if SuperPi.Config.get(:mock_llm, false) do
       false
     else
       case api_key() do

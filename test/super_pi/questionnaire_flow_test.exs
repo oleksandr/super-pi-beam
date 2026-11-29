@@ -1,9 +1,10 @@
 defmodule SuperPi.QuestionnaireFlowTest do
   @moduledoc "ask_question end to end: broker, plugin and the RPC `ui.respond` method."
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Plugins.Questionnaire
   alias SuperPi.RPC.Server, as: RPC
+  alias SuperPi.Testing.Config, as: TestConfig
   alias SuperPi.UI.Broker
 
   @questions [
@@ -11,7 +12,6 @@ defmodule SuperPi.QuestionnaireFlowTest do
   ]
 
   setup do
-    on_exit(fn -> Application.delete_env(:super_pi, :questionnaire_timeout_ms) end)
     %{conv: SuperPi.Durable.Storage.create_conversation!()}
   end
 
@@ -81,7 +81,7 @@ defmodule SuperPi.QuestionnaireFlowTest do
   end
 
   test "an unanswered question times out", %{conv: conv} do
-    Application.put_env(:super_pi, :questionnaire_timeout_ms, 100)
+    TestConfig.put(:questionnaire_timeout_ms, 100)
     {task, _event} = start_asking(conv.id)
     assert Task.await(task, 5_000)["structured_output"]["status"] == "timeout"
   end
@@ -167,8 +167,7 @@ defmodule SuperPi.QuestionnaireFlowTest do
     end
 
     test "another principal cannot answer a question on someone else's conversation" do
-      Application.put_env(:super_pi, :gateway_tokens, alice: "tok-a", bob: "tok-b")
-      on_exit(fn -> Application.delete_env(:super_pi, :gateway_tokens) end)
+      TestConfig.put(:gateway_tokens, alice: "tok-a", bob: "tok-b")
 
       {_, alice, _} = rpc(RPC.new_client_state(), "auth.login", %{"token" => "tok-a"})
       {_, bob, _} = rpc(RPC.new_client_state(), "auth.login", %{"token" => "tok-b"})

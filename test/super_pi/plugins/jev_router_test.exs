@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.JevRouterTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Plugins.JevRouter
 

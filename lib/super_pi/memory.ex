@@ -69,8 +69,8 @@ defmodule SuperPi.Memory do
   @doc "A configuration value, with the module default."
   @spec config(atom()) :: term()
   def config(key) do
-    :super_pi
-    |> Application.get_env(:memory, [])
+    :memory
+    |> SuperPi.Config.get([])
     |> Keyword.get_lazy(key, fn -> Keyword.fetch!(@defaults, key) end)
   end
 

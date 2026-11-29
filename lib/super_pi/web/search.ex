@@ -42,8 +42,8 @@ defmodule SuperPi.Web.Search do
   @spec configured(keyword()) :: {module(), keyword()} | nil
   def configured(plugin_opts) when is_list(plugin_opts) do
     spec =
-      Keyword.get(plugin_opts, :search) || Application.get_env(:super_pi, :web_search) ||
-        System.get_env("SUPER_PI_WEB_SEARCH")
+      Keyword.get(plugin_opts, :search) || SuperPi.Config.get(:web_search) ||
+        SuperPi.Config.env("SUPER_PI_WEB_SEARCH")
 
     resolve(spec)
   end
@@ -122,7 +122,7 @@ defmodule SuperPi.Web.Search do
   def result(_title, _url, _snippet), do: nil
 
   @doc false
-  def key(opts, env), do: Keyword.get(opts, :api_key) || System.get_env(env)
+  def key(opts, env), do: Keyword.get(opts, :api_key) || SuperPi.Config.env(env)
 
   @doc false
   def failed(%Req.Response{status: status}),

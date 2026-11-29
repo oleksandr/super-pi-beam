@@ -1,5 +1,5 @@
 defmodule SuperPi.Durable.SubmissionsTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
   @moduletag :invariants

@@ -1,7 +1,8 @@
 defmodule SuperPi.Harness.DefaultsTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.Harness.Defaults
+  alias SuperPi.Testing.Config
 
   defmodule Plain do
     use SuperPi.Harness, id: "defaults-plain", name: "Plain", description: "Nothing declared"
@@ -57,16 +58,7 @@ defmodule SuperPi.Harness.DefaultsTest do
   ]
 
   setup do
-    saved = Enum.map(@env_keys, &{&1, Application.fetch_env(:super_pi, &1)})
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {key, {:ok, value}} -> Application.put_env(:super_pi, key, value)
-        {key, :error} -> Application.delete_env(:super_pi, key)
-      end)
-    end)
-
-    Enum.each(@env_keys, &Application.delete_env(:super_pi, &1))
+    Enum.each(@env_keys, &Config.delete/1)
   end
 
   defp tool_names(agent), do: Enum.map(agent["tools"], & &1["name"])
@@ -76,7 +68,7 @@ defmodule SuperPi.Harness.DefaultsTest do
       assert Defaults.default_model() == "gemini-3-flash-preview"
       assert Plain.agent_defaults()["model"] == "gemini-3-flash-preview"
 
-      Application.put_env(:super_pi, :default_model, "env-model")
+      Config.put(:default_model, "env-model")
       assert Defaults.default_model() == "env-model"
       assert Plain.agent_defaults()["model"] == "env-model"
       assert Declared.agent_defaults()["model"] == "declared-model"
@@ -118,7 +110,7 @@ defmodule SuperPi.Harness.DefaultsTest do
     test "paths come from opts, then the application environment, then the working directory" do
       assert Plain.agent_defaults()["workspacePaths"] == [File.cwd!()]
 
-      Application.put_env(:super_pi, :workspace_paths, ["/tmp/ws-env"])
+      Config.put(:workspace_paths, ["/tmp/ws-env"])
       assert Plain.agent_defaults()["workspacePaths"] == ["/tmp/ws-env"]
 
       assert Plain.agent_defaults(workspace_paths: ["/tmp/ws-opts"])["workspacePaths"] ==
@@ -126,10 +118,10 @@ defmodule SuperPi.Harness.DefaultsTest do
     end
 
     test ":knowledge_paths reads :knowledge_paths first" do
-      Application.put_env(:super_pi, :workspace_paths, ["/tmp/ws-env"])
+      Config.put(:workspace_paths, ["/tmp/ws-env"])
       assert Knowledge.agent_defaults()["workspacePaths"] == ["/tmp/ws-env"]
 
-      Application.put_env(:super_pi, :knowledge_paths, ["/tmp/vault"])
+      Config.put(:knowledge_paths, ["/tmp/vault"])
       assert Knowledge.agent_defaults()["workspacePaths"] == ["/tmp/vault"]
     end
 
@@ -189,17 +181,17 @@ defmodule SuperPi.Harness.DefaultsTest do
     test "lists the configured models, and leaves out the others" do
       assert Defaults.model_route() == []
 
-      Application.put_env(:super_pi, :planning_model, "planner-model")
+      Config.put(:planning_model, "planner-model")
       assert Defaults.model_route() == [planning_model: "planner-model"]
 
-      Application.put_env(:super_pi, :implementation_model, "builder-model")
+      Config.put(:implementation_model, "builder-model")
 
       assert Defaults.model_route() ==
                [planning_model: "planner-model", implementation_model: "builder-model"]
     end
 
     test "ignores a value that is not a string" do
-      Application.put_env(:super_pi, :planning_model, :atom)
+      Config.put(:planning_model, :atom)
       assert Defaults.model_route() == []
     end
   end

@@ -24,7 +24,7 @@ defmodule SuperPi.AI.Providers do
 
   @doc "Providers registered in the application environment."
   @spec registered() :: [module()]
-  def registered, do: Application.get_env(:super_pi, :providers, @default_providers)
+  def registered, do: SuperPi.Config.get(:providers, @default_providers)
 
   @doc "Providers that can serve requests now."
   @spec active() :: [module()]
@@ -75,5 +75,5 @@ defmodule SuperPi.AI.Providers do
       else: model
   end
 
-  defp mock?, do: Application.get_env(:super_pi, :mock_llm, false) == true
+  defp mock?, do: SuperPi.Config.get(:mock_llm, false) == true
 end

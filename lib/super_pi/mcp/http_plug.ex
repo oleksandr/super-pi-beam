@@ -301,7 +301,7 @@ defmodule SuperPi.MCP.HTTPPlug do
   end
 
   defp origin_allowed?(origin) do
-    allowed = List.wrap(Application.get_env(:super_pi, :mcp_allowed_origins, []))
+    allowed = List.wrap(SuperPi.Config.get(:mcp_allowed_origins, []))
     host = URI.parse(origin).host
 
     "*" in allowed or origin in allowed or host in @loopback_hosts

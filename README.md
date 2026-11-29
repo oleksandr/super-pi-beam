@@ -1204,7 +1204,9 @@ config :super_pi, :clock, SuperPi.Testing.Clock
 config :super_pi, :id_generator, SuperPi.Testing.Id
 ```
 
-Then add `Ecto.Adapters.SQL.Sandbox.mode(SuperPi.Repo.active_repo(), :manual)` to `test/test_helper.exs`. Run `mix deps.compile super_pi --force` once after you set the flag. A release never contains the kit unless the flag is set for it. A test that uses the kit must not be `async: true`, because the fakes and the sandbox are global.
+Then add `Ecto.Adapters.SQL.Sandbox.mode(SuperPi.Repo.active_repo(), :manual)` to `test/test_helper.exs`. Run `mix deps.compile super_pi --force` once after you set the flag. A release never contains the kit unless the flag is set for it. A test that starts a conversation machine, or that installs `CommandRunner`, `Membership` or `RuntimeOverrides`, must not be `async: true`, because the machine and those fakes are global.
+
+**Async tests.** Library code reads `config :super_pi` values through `SuperPi.Config.get/2` and operating-system variables through `SuperPi.Config.env/1`. In a test, `SuperPi.Testing.Config.put/2`, `delete/1`, `put_env/2` and `delete_env/1` set a value for that test only (the test process and the processes it starts with `Task`). Use them in place of `Application.put_env/3` and `System.put_env/2`, and the test can run with `async: true`. A process that a supervisor starts, such as a machine, does not see these values. A test with a shared sandbox (`SuperPi.DataCase` without `async: true`) gets the application-environment behaviour instead, restored when the test ends. A `SuperPi.DataCase` test with `async: true` gets a private sandbox connection and must not start a machine. These tests run one at a time (`SuperPi.Testing.Sandbox` queues them), because SQLite has one writer and PostgreSQL serialises on the global sequence row. They run beside the async tests that do not use the database.
 
 The built-in harnesses use the same kit: see `test/super_pi/harness/*_test.exs`. `test/fixtures/sample_harness/` holds a sample harness and its 10-line test.
 

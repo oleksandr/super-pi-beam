@@ -1,7 +1,8 @@
 defmodule SuperPi.HarnessTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Harness
+  alias SuperPi.Testing.Config, as: TestConfig
 
   defmodule ExtraHarness do
     @behaviour SuperPi.Harness
@@ -14,16 +15,7 @@ defmodule SuperPi.HarnessTest do
 
   describe "harness registry" do
     setup do
-      previous = Application.get_env(:super_pi, :extra_harnesses)
-      Application.put_env(:super_pi, :extra_harnesses, [ExtraHarness])
-
-      on_exit(fn ->
-        if previous == nil,
-          do: Application.delete_env(:super_pi, :extra_harnesses),
-          else: Application.put_env(:super_pi, :extra_harnesses, previous)
-      end)
-
-      :ok
+      TestConfig.put(:extra_harnesses, [ExtraHarness])
     end
 
     test "resolve/1 finds an extra harness by id" do
@@ -47,8 +39,7 @@ defmodule SuperPi.HarnessTest do
     end
 
     test "the model comes from config :super_pi, :default_model, not from the harness" do
-      Application.put_env(:super_pi, :default_model, "claude-sonnet-5-5")
-      on_exit(fn -> Application.delete_env(:super_pi, :default_model) end)
+      TestConfig.put(:default_model, "claude-sonnet-5-5")
 
       for harness <- [Harness.Code, Harness.Assistant, Harness.Librarian, Harness.Planner] do
         assert harness.agent_defaults()["model"] == "claude-sonnet-5-5"

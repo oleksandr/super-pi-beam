@@ -1,5 +1,5 @@
 defmodule SuperPi.ExtensionTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Extension
 

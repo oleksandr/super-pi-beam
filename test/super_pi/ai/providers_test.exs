@@ -1,7 +1,8 @@
 defmodule SuperPi.AI.ProvidersTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.AI.Providers
+  alias SuperPi.Testing.Config, as: TestConfig
 
   defmodule Custom do
     @behaviour SuperPi.AI.Provider
@@ -14,38 +15,15 @@ defmodule SuperPi.AI.ProvidersTest do
   end
 
   setup do
-    keys = [
-      :mock_llm,
-      :providers,
-      :gemini_api_key,
-      :anthropic_api_key,
-      :openai_api_key,
-      :openai_auth_command
-    ]
+    Enum.each(["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"], &TestConfig.delete_env/1)
 
-    saved = Enum.map(keys, &{&1, Application.fetch_env(:super_pi, &1)})
-    env_keys = ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]
-    saved_env = Enum.map(env_keys, &{&1, System.get_env(&1)})
-    Enum.each(env_keys, &System.delete_env/1)
+    TestConfig.put(:mock_llm, false)
 
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {k, {:ok, v}} -> Application.put_env(:super_pi, k, v)
-        {k, :error} -> Application.delete_env(:super_pi, k)
-      end)
+    Enum.each(
+      [:providers, :gemini_api_key, :anthropic_api_key, :openai_api_key, :openai_auth_command],
+      &TestConfig.delete/1
+    )
 
-      Enum.each(saved_env, fn
-        {k, nil} -> System.delete_env(k)
-        {k, v} -> System.put_env(k, v)
-      end)
-    end)
-
-    Application.put_env(:super_pi, :mock_llm, false)
-    Application.delete_env(:super_pi, :providers)
-    Application.delete_env(:super_pi, :gemini_api_key)
-    Application.delete_env(:super_pi, :anthropic_api_key)
-    Application.delete_env(:super_pi, :openai_api_key)
-    Application.delete_env(:super_pi, :openai_auth_command)
     :ok
   end
 
@@ -61,8 +39,8 @@ defmodule SuperPi.AI.ProvidersTest do
     end
 
     test "a configured key makes them resolvable" do
-      Application.put_env(:super_pi, :anthropic_api_key, "k")
-      Application.put_env(:super_pi, :openai_api_key, "k")
+      TestConfig.put(:anthropic_api_key, "k")
+      TestConfig.put(:openai_api_key, "k")
 
       assert {:ok, SuperPi.AI.Providers.Anthropic, "claude-sonnet-5-5"} =
                Providers.resolve("claude-sonnet-5-5")
@@ -86,7 +64,7 @@ defmodule SuperPi.AI.ProvidersTest do
 
   describe "resolve/1 with a configured Gemini key" do
     setup do
-      Application.put_env(:super_pi, :gemini_api_key, "test-key")
+      TestConfig.put(:gemini_api_key, "test-key")
     end
 
     test "maps harness aliases and prefixes to Gemini models" do
@@ -106,7 +84,7 @@ defmodule SuperPi.AI.ProvidersTest do
 
   describe "custom providers (escape hatch)" do
     test "a registered provider serves its models" do
-      Application.put_env(:super_pi, :providers, [Custom, SuperPi.AI.Providers.Gemini])
+      TestConfig.put(:providers, [Custom, SuperPi.AI.Providers.Gemini])
       assert {:ok, Custom, "acme-1"} = Providers.resolve("acme-1")
     end
 
@@ -119,12 +97,12 @@ defmodule SuperPi.AI.ProvidersTest do
         def generate(_, _), do: {:ok, %{}}
       end
 
-      Application.put_env(:super_pi, :providers, [Greedy, Custom])
+      TestConfig.put(:providers, [Greedy, Custom])
       assert {:ok, Greedy, _} = Providers.resolve("acme-1")
     end
 
     test "the catalog lists registered providers with availability" do
-      Application.put_env(:super_pi, :providers, [Custom, SuperPi.AI.Providers.Gemini])
+      TestConfig.put(:providers, [Custom, SuperPi.AI.Providers.Gemini])
       catalog = Providers.catalog()
 
       assert %{"provider" => "custom", "available" => true} =
@@ -138,7 +116,7 @@ defmodule SuperPi.AI.ProvidersTest do
 
   describe "mock mode" do
     test "serves every model through the mock provider only when enabled" do
-      Application.put_env(:super_pi, :mock_llm, true)
+      TestConfig.put(:mock_llm, true)
 
       assert {:ok, SuperPi.AI.Providers.Mock, "claude-sonnet-5-5"} =
                Providers.resolve("claude-sonnet-5-5")

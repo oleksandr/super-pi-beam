@@ -3,10 +3,11 @@ defmodule SuperPi.Properties.PermissionsModeTest do
   Properties of the remote mode limit (`Permissions.remote_mode/1`,
   `Permissions.sanitize_remote_agent/1`).
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   use ExUnitProperties
 
   alias SuperPi.Plugins.Permissions
+  alias SuperPi.Testing.Config, as: TestConfig
 
   @modes ["plan", "accept-edits", "auto"]
   @rank %{"plan" => 0, "accept-edits" => 1, "auto" => 2}
@@ -17,19 +18,6 @@ defmodule SuperPi.Properties.PermissionsModeTest do
     "appDataDir",
     "globalConfigDir"
   ]
-
-  setup do
-    saved = Application.fetch_env(:super_pi, :permissions)
-
-    on_exit(fn ->
-      case saved do
-        {:ok, v} -> Application.put_env(:super_pi, :permissions, v)
-        :error -> Application.delete_env(:super_pi, :permissions)
-      end
-    end)
-
-    :ok
-  end
 
   # Requested value: junk, valid modes, and valid modes with odd case or spacing.
   defp requested do
@@ -51,7 +39,7 @@ defmodule SuperPi.Properties.PermissionsModeTest do
   defp limits, do: {member_of(@modes), member_of(@modes)}
 
   defp configure({default, ceiling}) do
-    Application.put_env(:super_pi, :permissions,
+    TestConfig.put(:permissions,
       remote_default_mode: default,
       remote_max_mode: ceiling
     )
@@ -97,14 +85,14 @@ defmodule SuperPi.Properties.PermissionsModeTest do
           ) do
       {low, high} = if @rank[low] <= @rank[high], do: {low, high}, else: {high, low}
 
-      Application.put_env(:super_pi, :permissions,
+      TestConfig.put(:permissions,
         remote_default_mode: default,
         remote_max_mode: low
       )
 
       at_low = Permissions.remote_mode(req)
 
-      Application.put_env(:super_pi, :permissions,
+      TestConfig.put(:permissions,
         remote_default_mode: default,
         remote_max_mode: high
       )

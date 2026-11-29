@@ -19,7 +19,7 @@ defmodule SuperPi.TUI.Owl do
     usage = Doc.snapshot("conversation", conversation_id, "pi.usage") || %{}
 
     default_model =
-      if Application.get_env(:super_pi, :default_model) || SuperPi.AI.GeminiClient.configured?() do
+      if SuperPi.Config.get(:default_model) || SuperPi.AI.GeminiClient.configured?() do
         SuperPi.Harness.Defaults.default_model()
       else
         "claude-sonnet-4-5"

@@ -49,7 +49,7 @@ defmodule SuperPi.AI.Providers.Anthropic do
 
   @impl true
   def models do
-    configured = Application.get_env(:super_pi, :anthropic_models)
+    configured = SuperPi.Config.get(:anthropic_models)
 
     case configured do
       list when is_list(list) -> Enum.map(list, &%{"id" => &1, "label" => &1})
@@ -70,7 +70,7 @@ defmodule SuperPi.AI.Providers.Anthropic do
 
         headers = [
           {"x-api-key", key},
-          {"anthropic-version", Application.get_env(:super_pi, :anthropic_version, "2023-06-01")}
+          {"anthropic-version", SuperPi.Config.get(:anthropic_version, "2023-06-01")}
         ]
 
         HTTP.stream(:anthropic, model, url, headers, build_body(payload, model), opts)
@@ -86,7 +86,7 @@ defmodule SuperPi.AI.Providers.Anthropic do
 
     %{
       "model" => model || normalize_model(to_string(Map.get(payload, :model))),
-      "max_tokens" => Application.get_env(:super_pi, :anthropic_max_tokens, 8192),
+      "max_tokens" => SuperPi.Config.get(:anthropic_max_tokens, 8192),
       "stream" => true,
       "messages" => payload |> Map.get(:messages, []) |> to_messages()
     }
@@ -213,8 +213,8 @@ defmodule SuperPi.AI.Providers.Anthropic do
   defp tool_output(output), do: Jason.encode!(output)
 
   defp api_key,
-    do: Application.get_env(:super_pi, :anthropic_api_key) || System.get_env("ANTHROPIC_API_KEY")
+    do: SuperPi.Config.get(:anthropic_api_key) || SuperPi.Config.env("ANTHROPIC_API_KEY")
 
   defp base_url,
-    do: Application.get_env(:super_pi, :anthropic_base_url, "https://api.anthropic.com")
+    do: SuperPi.Config.get(:anthropic_base_url, "https://api.anthropic.com")
 end

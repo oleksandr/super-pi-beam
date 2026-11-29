@@ -1,5 +1,5 @@
 defmodule SuperPi.Harness.DSLTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.Plugins
 
@@ -21,7 +21,7 @@ defmodule SuperPi.Harness.DSLTest do
       id: "dsl-reading",
       name: "Reading",
       description: "Reads config on each call",
-      prompt: Application.get_env(:super_pi, :dsl_test_prompt, "default prompt"),
+      prompt: SuperPi.Config.get(:dsl_test_prompt, "default prompt"),
       plugins: [SuperPi.Plugins.Todo]
   end
 
@@ -84,15 +84,11 @@ defmodule SuperPi.Harness.DSLTest do
   end
 
   describe "options are read on each call" do
-    setup do
-      on_exit(fn -> Application.delete_env(:super_pi, :dsl_test_prompt) end)
-    end
-
     test "a change of application config shows in the next agent_defaults/1" do
       assert [%{"id" => "core", "content" => "default prompt"}] =
                Reading.agent_defaults()["systemSections"]
 
-      Application.put_env(:super_pi, :dsl_test_prompt, "changed prompt")
+      SuperPi.Testing.Config.put(:dsl_test_prompt, "changed prompt")
 
       assert [%{"id" => "core", "content" => "changed prompt"}] =
                Reading.agent_defaults()["systemSections"]

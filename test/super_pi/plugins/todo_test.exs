@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.TodoTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Storage
   alias SuperPi.Plugins.Todo

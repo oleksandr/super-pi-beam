@@ -1,5 +1,5 @@
 defmodule SuperPi.FrameworkModesToolsTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   alias SuperPi.{Extension, SessionModes, PluginTools, Tools}
   alias SuperPi.Plugins.Permissions
   alias SuperPi.Durable.Storage

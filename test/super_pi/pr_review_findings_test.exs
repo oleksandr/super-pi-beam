@@ -1,5 +1,5 @@
 defmodule SuperPi.PrReviewFindingsTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.{Extension, GitInspection, PluginTools}
   alias SuperPi.Durable.Storage

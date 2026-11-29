@@ -697,7 +697,7 @@ defmodule SuperPi.RPC.Server do
   end
 
   # The time that `session.submit` waits for the machine. Tests shorten it.
-  defp submit_timeout_ms, do: Application.get_env(:super_pi, :rpc_submit_timeout_ms, 120_000)
+  defp submit_timeout_ms, do: SuperPi.Config.get(:rpc_submit_timeout_ms, 120_000)
 
   # The optional `requestId` of `session.submit`: a retry with the same id starts no second turn.
   defp request_id(%{"requestId" => id}) when is_binary(id) and id != "", do: id

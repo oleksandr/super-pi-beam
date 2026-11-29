@@ -1,5 +1,5 @@
 defmodule SuperPi.AI.VirtualModelTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.AI.VirtualModel
 

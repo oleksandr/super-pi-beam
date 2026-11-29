@@ -1,6 +1,6 @@
 defmodule SuperPi.Plugins.MemoryTest do
   @moduledoc "The Memory plugin: tools, index section, permissions, compaction harvest and plugin order."
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   use Oban.Testing, repo: SuperPi.Repo.active_repo()
 
   alias SuperPi.Durable.{Context, Storage}
@@ -9,6 +9,7 @@ defmodule SuperPi.Plugins.MemoryTest do
   alias SuperPi.Memory
   alias SuperPi.Plugins
   alias SuperPi.Plugins.{CustomCompaction, Permissions}
+  alias SuperPi.Testing.Config, as: TestConfig
   alias SuperPi.Plugins.Memory, as: Plugin
   alias SuperPi.Workers.MemoryHarvestWorker
 
@@ -16,14 +17,6 @@ defmodule SuperPi.Plugins.MemoryTest do
 
   setup do
     SuperPi.Tools.ensure_catalog_ets!()
-    saved = Application.get_env(:super_pi, :memory)
-
-    on_exit(fn ->
-      if saved,
-        do: Application.put_env(:super_pi, :memory, saved),
-        else: Application.delete_env(:super_pi, :memory)
-    end)
-
     conv = Storage.create_conversation!(owner: "alice")
     {:ok, conv: conv, ctx: %{conversation_id: conv.id, config: []}}
   end
@@ -341,7 +334,7 @@ defmodule SuperPi.Plugins.MemoryTest do
 
   describe "MemoryHarvestWorker" do
     defp stub_llm(reply),
-      do: Application.put_env(:super_pi, :memory, harvest_llm: fn _prompt -> reply end)
+      do: TestConfig.put(:memory, harvest_llm: fn _prompt -> reply end)
 
     defp job(conv, ids, head),
       do: %{
@@ -395,7 +388,7 @@ defmodule SuperPi.Plugins.MemoryTest do
     test "gets the transcript and caps the number of facts", %{conv: conv, ids: ids, head: head} do
       test_pid = self()
 
-      Application.put_env(:super_pi, :memory,
+      TestConfig.put(:memory,
         harvest_max_facts: 2,
         harvest_llm: fn prompt ->
           send(test_pid, {:prompt, prompt})

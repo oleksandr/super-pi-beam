@@ -1,5 +1,5 @@
 defmodule SuperPi.Gateway.ServerTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   describe "non-loopback bind without a token" do
     test "binding a non-loopback address without a configured token is refused" do

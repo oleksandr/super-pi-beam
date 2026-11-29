@@ -1,5 +1,5 @@
 defmodule SuperPi.UI.BrokerTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Storage
 

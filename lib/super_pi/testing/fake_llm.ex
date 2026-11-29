@@ -8,7 +8,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     `SuperPi.AI.StreamNormalizer`, and the test can inject every stream fault.
 
         {:ok, fake} = FakeLLM.start_link(script: [[{:text, "Hello"}, {:usage, 12, 3}]])
-        Application.put_env(:super_pi, :anthropic_base_url, FakeLLM.url(fake))
+        SuperPi.Testing.Config.put(:anthropic_base_url, FakeLLM.url(fake))
         # ... run a turn on a claude-* model ...
         [%{body: body}] = FakeLLM.requests(fake)
 

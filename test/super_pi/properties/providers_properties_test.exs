@@ -7,10 +7,11 @@ defmodule SuperPi.Properties.ProvidersTest do
   are random. The oracle is the stated rule: the first provider in the list that handles the
   model serves it, and it fails if that provider is not configured.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   use ExUnitProperties
 
   alias SuperPi.AI.Providers
+  alias SuperPi.Testing.Config, as: TestConfig
 
   defmodule Fake do
     defmacro __using__(opts) do
@@ -22,7 +23,7 @@ defmodule SuperPi.Properties.ProvidersTest do
           do: unquote(prefix) == "" or String.starts_with?(model, unquote(prefix))
 
         def configured?,
-          do: Application.get_env(:super_pi, :"fake_configured_#{unquote(id)}", true)
+          do: SuperPi.Config.get(:"fake_configured_#{unquote(id)}", true)
 
         def models, do: [%{"id" => unquote(id) <> "-model", "label" => unquote(id)}]
         def generate(_payload, _opts), do: {:ok, %{"role" => "assistant", "content" => []}}
@@ -49,20 +50,8 @@ defmodule SuperPi.Properties.ProvidersTest do
   @fakes [A, B, AB, Any]
 
   setup do
-    keys =
-      [:mock_llm, :providers, :gemini_api_key] ++ Enum.map(@fakes, &:"fake_configured_#{&1.id()}")
-
-    saved = Enum.map(keys, &{&1, Application.fetch_env(:super_pi, &1)})
-    System.delete_env("GEMINI_API_KEY")
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {k, {:ok, v}} -> Application.put_env(:super_pi, k, v)
-        {k, :error} -> Application.delete_env(:super_pi, k)
-      end)
-    end)
-
-    Application.put_env(:super_pi, :mock_llm, false)
+    TestConfig.delete_env("GEMINI_API_KEY")
+    TestConfig.put(:mock_llm, false)
     :ok
   end
 
@@ -83,10 +72,10 @@ defmodule SuperPi.Properties.ProvidersTest do
   end
 
   defp configure(providers, flags) do
-    Application.put_env(:super_pi, :providers, providers)
+    TestConfig.put(:providers, providers)
 
     for {mod, flag} <- Enum.zip(@fakes, flags) do
-      Application.put_env(:super_pi, :"fake_configured_#{mod.id()}", flag)
+      TestConfig.put(:"fake_configured_#{mod.id()}", flag)
     end
   end
 
@@ -124,7 +113,7 @@ defmodule SuperPi.Properties.ProvidersTest do
 
   property "resolve never raises, for any binary" do
     check all(model <- one_of([binary(), string(:printable), string(:utf8)]), max_runs: 300) do
-      Application.put_env(:super_pi, :providers, [SuperPi.AI.Providers.Gemini])
+      TestConfig.put(:providers, [SuperPi.AI.Providers.Gemini])
 
       assert match?({:ok, _, _}, Providers.resolve(model)) or
                match?({:error, _}, Providers.resolve(model))
@@ -145,9 +134,9 @@ defmodule SuperPi.Properties.ProvidersTest do
   property "mock mode serves every model through the mock provider only" do
     check all(providers <- provider_lists(), model <- models(), max_runs: 100) do
       configure(providers, [true, true, true, true])
-      Application.put_env(:super_pi, :mock_llm, true)
+      TestConfig.put(:mock_llm, true)
       assert {:ok, SuperPi.AI.Providers.Mock, _} = Providers.resolve(model)
-      Application.put_env(:super_pi, :mock_llm, false)
+      TestConfig.put(:mock_llm, false)
     end
   end
 

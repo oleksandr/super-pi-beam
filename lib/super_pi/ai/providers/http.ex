@@ -34,7 +34,7 @@ defmodule SuperPi.AI.Providers.HTTP do
         into: fn {:data, chunk}, {req, resp} ->
           {:cont, {req, feed(resp, chunk, init, on_delta)}}
         end
-      ] ++ Application.get_env(:super_pi, :ai_req_options, [])
+      ] ++ SuperPi.Config.get(:ai_req_options, [])
 
     case Req.post(url, req_opts) do
       {:ok, %Req.Response{status: 200} = resp} ->

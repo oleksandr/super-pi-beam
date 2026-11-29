@@ -34,8 +34,8 @@ defmodule SuperPi.Auth do
   @spec tokens() :: %{String.t() => String.t()}
   def tokens do
     configured =
-      Application.get_env(:super_pi, :gateway_tokens, []) ++
-        List.wrap(Application.get_env(:super_pi, :gateway_token)) ++
+      SuperPi.Config.get(:gateway_tokens, []) ++
+        List.wrap(SuperPi.Config.get(:gateway_token)) ++
         env_tokens()
 
     configured
@@ -107,7 +107,7 @@ defmodule SuperPi.Auth do
   def authorized?(conversation_id, principal), do: owner(conversation_id) == principal
 
   defp env_tokens do
-    case System.get_env("SUPER_PI_GATEWAY_TOKEN") do
+    case SuperPi.Config.env("SUPER_PI_GATEWAY_TOKEN") do
       nil -> []
       value -> value |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
     end

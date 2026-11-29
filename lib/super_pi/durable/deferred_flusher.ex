@@ -71,7 +71,7 @@ defmodule SuperPi.Durable.DeferredFlusher do
 
     interval =
       Keyword.get(opts, :flush_interval_ms) ||
-        Application.get_env(:super_pi, :deferred_flush_interval_ms, @default_flush_interval_ms)
+        SuperPi.Config.get(:deferred_flush_interval_ms, @default_flush_interval_ms)
 
     schedule_tick(interval)
     {:ok, %{interval: interval}}

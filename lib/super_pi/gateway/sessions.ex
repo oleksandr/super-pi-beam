@@ -107,8 +107,8 @@ defmodule SuperPi.Gateway.Sessions do
 
   @doc "Deletes expired rows and rows beyond the limit. Returns the number deleted."
   def prune do
-    ttl_days = Application.get_env(:super_pi, :gateway_session_ttl_days, 90)
-    limit = Application.get_env(:super_pi, :gateway_session_limit, 100_000)
+    ttl_days = SuperPi.Config.get(:gateway_session_ttl_days, 90)
+    limit = SuperPi.Config.get(:gateway_session_limit, 100_000)
     cutoff = DateTime.add(Clock.utc_now(), -ttl_days * 86_400, :second)
 
     {expired, _} = Repo.delete_all(from(s in Row, where: s.last_used_at < ^cutoff))

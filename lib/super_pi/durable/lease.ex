@@ -31,7 +31,7 @@ defmodule SuperPi.Durable.Lease do
 
   @doc "The lease length in milliseconds."
   @spec ttl_ms() :: pos_integer()
-  def ttl_ms, do: Application.get_env(:super_pi, :task_lease_ms, @default_ttl_ms)
+  def ttl_ms, do: SuperPi.Config.get(:task_lease_ms, @default_ttl_ms)
 
   @doc "The time between two heartbeats of a lease owner: a third of the lease length."
   @spec heartbeat_interval_ms() :: pos_integer()

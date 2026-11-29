@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.ConfirmDestructiveTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Plugins.ConfirmDestructive
   alias SuperPi.Harness.Code, as: CodeHarness

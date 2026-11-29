@@ -71,7 +71,7 @@ defmodule SuperPi.Discovery do
   """
   @spec default_workspace_paths() :: [String.t()]
   def default_workspace_paths do
-    case Application.get_env(:super_pi, :workspace_paths) do
+    case SuperPi.Config.get(:workspace_paths) do
       [_ | _] = paths -> Enum.map(paths, &Path.expand/1)
       _ -> [File.cwd!()]
     end
@@ -82,7 +82,7 @@ defmodule SuperPi.Discovery do
   """
   @spec default_knowledge_paths() :: [String.t()]
   def default_knowledge_paths do
-    case Application.get_env(:super_pi, :knowledge_paths) do
+    case SuperPi.Config.get(:knowledge_paths) do
       [_ | _] = paths -> Enum.map(paths, &Path.expand/1)
       _ -> default_workspace_paths()
     end
@@ -96,12 +96,12 @@ defmodule SuperPi.Discovery do
 
   @doc "Extra global roots that are scanned like the global config directory."
   def extra_roots do
-    case Application.get_env(:super_pi, :discovery_roots) do
+    case SuperPi.Config.get(:discovery_roots) do
       roots when is_list(roots) ->
         Enum.map(roots, &Path.expand/1)
 
       _ ->
-        case System.get_env("SUPER_PI_DISCOVERY_ROOTS") do
+        case SuperPi.Config.env("SUPER_PI_DISCOVERY_ROOTS") do
           v when is_binary(v) and v != "" ->
             v |> String.split(path_separator(), trim: true) |> Enum.map(&Path.expand/1)
 
@@ -112,7 +112,7 @@ defmodule SuperPi.Discovery do
   end
 
   defp configured_dir(app_key, env_var) do
-    case Application.get_env(:super_pi, app_key) || System.get_env(env_var) do
+    case SuperPi.Config.get(app_key) || SuperPi.Config.env(env_var) do
       dir when is_binary(dir) and dir != "" -> Path.expand(dir)
       _ -> nil
     end

@@ -3,26 +3,18 @@ defmodule SuperPi.Plugins.ToolEffectsTest do
   Tool effects drive both layers: `Permissions` (is this call allowed?) and `Env.Workspace`
   (is this tool offered at all?). They also cover the safety floor of the four harnesses.
   """
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Storage
   alias SuperPi.Env.Workspace
   alias SuperPi.Harness
   alias SuperPi.Plugins.Permissions
+  alias SuperPi.Testing.Config, as: TestConfig
   alias SuperPi.Tools
 
   setup do
     Tools.ensure_catalog_ets!()
-    saved = Application.fetch_env(:super_pi, :permissions)
-    Application.delete_env(:super_pi, :permissions)
-
-    on_exit(fn ->
-      case saved do
-        {:ok, v} -> Application.put_env(:super_pi, :permissions, v)
-        :error -> Application.delete_env(:super_pi, :permissions)
-      end
-    end)
-
+    TestConfig.delete(:permissions)
     :ok
   end
 
@@ -313,8 +305,7 @@ defmodule SuperPi.Plugins.ToolEffectsTest do
     end
 
     test "the librarian has no bash and its workspace comes from :knowledge_paths" do
-      Application.put_env(:super_pi, :knowledge_paths, ["/tmp/vault"])
-      on_exit(fn -> Application.delete_env(:super_pi, :knowledge_paths) end)
+      TestConfig.put(:knowledge_paths, ["/tmp/vault"])
       defaults = Harness.Librarian.agent_defaults()
       refute "bash" in Enum.map(defaults["tools"], & &1["name"])
       assert defaults["workspacePaths"] == ["/tmp/vault"]
@@ -349,8 +340,7 @@ defmodule SuperPi.Plugins.ToolEffectsTest do
       assert Harness.Code.agent_defaults(effort: "low")["effort"] == "low"
       assert Harness.Code.agent_defaults()["effort"] == "high"
       assert Harness.Code.agent_defaults(workspace_paths: ["/x"])["workspacePaths"] == ["/x"]
-      Application.put_env(:super_pi, :workspace_paths, ["/cfg"])
-      on_exit(fn -> Application.delete_env(:super_pi, :workspace_paths) end)
+      TestConfig.put(:workspace_paths, ["/cfg"])
       assert Harness.Code.agent_defaults()["workspacePaths"] == ["/cfg"]
     end
   end

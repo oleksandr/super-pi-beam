@@ -6,6 +6,7 @@ defmodule SuperPi.Application do
   @impl true
   def start(_type, _args) do
     SuperPi.Cluster.validate!()
+    SuperPi.Config.init()
     SuperPi.RuntimeOverrides.get()
     SuperPi.Durable.Doc.ensure_ets!()
     SuperPi.Durable.DeferredFlusher.ensure_pending_ets!()

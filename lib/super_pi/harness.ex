@@ -146,7 +146,7 @@ defmodule SuperPi.Harness do
   accepts the ids of earlier releases.
   """
   def list do
-    extra = Application.get_env(:super_pi, :extra_harnesses, [])
+    extra = SuperPi.Config.get(:extra_harnesses, [])
     Enum.uniq(@builtin_harnesses ++ extra)
   end
 
@@ -154,7 +154,7 @@ defmodule SuperPi.Harness do
   Returns true if the given model name or ID corresponds to a registered harness.
   """
   def harness?(module) when is_atom(module) do
-    extra = Application.get_env(:super_pi, :extra_harnesses, [])
+    extra = SuperPi.Config.get(:extra_harnesses, [])
 
     (Code.ensure_loaded?(module) and function_exported?(module, :id, 0)) or
       Map.has_key?(@registry, to_string(module)) or
@@ -167,7 +167,7 @@ defmodule SuperPi.Harness do
       |> String.downcase()
       |> String.replace_prefix("super-pi/", "")
 
-    extra = Application.get_env(:super_pi, :extra_harnesses, [])
+    extra = SuperPi.Config.get(:extra_harnesses, [])
 
     Map.has_key?(@registry, key) or
       Enum.any?(extra, fn mod ->
@@ -195,7 +195,7 @@ defmodule SuperPi.Harness do
       |> String.downcase()
       |> String.replace_prefix("super-pi/", "")
 
-    extra = Application.get_env(:super_pi, :extra_harnesses, [])
+    extra = SuperPi.Config.get(:extra_harnesses, [])
 
     extra_match =
       Enum.find(extra, fn mod ->
@@ -239,7 +239,7 @@ defmodule SuperPi.Harness do
   """
   @spec default() :: module()
   def default do
-    id = Application.get_env(:super_pi, :default_harness, "super-pi-code")
+    id = SuperPi.Config.get(:default_harness, "super-pi-code")
 
     case fetch(id) do
       {:ok, mod} -> mod
@@ -258,7 +258,7 @@ defmodule SuperPi.Harness do
       harness?(name) ->
         {:ok, resolve(name)}
 
-      fallback = Application.get_env(:super_pi, :fallback_harness) ->
+      fallback = SuperPi.Config.get(:fallback_harness) ->
         if harness?(fallback),
           do: {:ok, resolve(fallback)},
           else: {:error, {:unknown_harness, name}}

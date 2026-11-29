@@ -234,7 +234,7 @@ defmodule SuperPi.ACP.Server do
   end
 
   defp handle_message("authenticate", id, params, st) do
-    token = get_in(params, ["_meta", "token"]) || System.get_env("SUPER_PI_GATEWAY_TOKEN")
+    token = get_in(params, ["_meta", "token"]) || SuperPi.Config.env("SUPER_PI_GATEWAY_TOKEN")
 
     case Auth.authenticate(token) do
       {:ok, principal} -> reply(%{st | principal: principal}, id, %{})
@@ -651,7 +651,7 @@ defmodule SuperPi.ACP.Server do
   # MCP servers that the client hands over. The manager starts them for this session's conversation
   # only, and `terminate/2` stops them. A server that cannot start is logged by the manager and skipped.
   defp apply_mcp_servers(session, servers) when is_list(servers) and servers != [] do
-    if Application.get_env(:super_pi, :mcp_clients, true),
+    if SuperPi.Config.get(:mcp_clients, true),
       do: SuperPi.MCP.Manager.add_servers(session.conversation_id, servers)
 
     :ok

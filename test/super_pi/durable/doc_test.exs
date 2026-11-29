@@ -1,5 +1,5 @@
 defmodule SuperPi.Durable.DocTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Doc
   alias SuperPi.Durable.Schemas.Document

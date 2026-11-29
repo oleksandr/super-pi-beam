@@ -1,12 +1,13 @@
 defmodule SuperPi.MemoryTest do
   @moduledoc "The note store: writing, rules, search backends, links and the index."
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Doc
   alias SuperPi.Durable.Schemas.Memory, as: Note
   alias SuperPi.Memory
   alias SuperPi.Memory.Index
   alias SuperPi.Memory.Search
+  alias SuperPi.Testing.Config, as: TestConfig
 
   defmodule BrokenBackend do
     @behaviour SuperPi.Memory.Search
@@ -16,18 +17,6 @@ defmodule SuperPi.MemoryTest do
 
   @alice {"owner", "alice"}
   @bob {"owner", "bob"}
-
-  setup do
-    saved = Application.get_env(:super_pi, :memory)
-
-    on_exit(fn ->
-      if saved,
-        do: Application.put_env(:super_pi, :memory, saved),
-        else: Application.delete_env(:super_pi, :memory)
-    end)
-
-    :ok
-  end
 
   # The backend that the storage backend selects: FTS5 on SQLite, tsvector on PostgreSQL.
   defp native,
@@ -102,7 +91,7 @@ defmodule SuperPi.MemoryTest do
                  note("t", "x", %{"source" => %{"url" => "javascript:alert(1)"}})
                )
 
-      Application.put_env(:super_pi, :memory, max_body_bytes: 10)
+      TestConfig.put(:memory, max_body_bytes: 10)
 
       assert {:error, {:invalid, :body, _}} =
                Memory.write(@alice, note("t", String.duplicate("a", 11)))
@@ -242,7 +231,7 @@ defmodule SuperPi.MemoryTest do
     end
 
     test "the LIKE backend answers when configured and ranks by weighted hits" do
-      Application.put_env(:super_pi, :memory, search: Search.Like)
+      TestConfig.put(:memory, search: Search.Like)
 
       assert {:ok, %{backend: "like", degraded: false, results: [first | _]}} =
                Memory.search(@alice, "kubernetes")
@@ -251,7 +240,7 @@ defmodule SuperPi.MemoryTest do
     end
 
     test "a failing backend falls back to LIKE and says so" do
-      Application.put_env(:super_pi, :memory, search: BrokenBackend)
+      TestConfig.put(:memory, search: BrokenBackend)
 
       assert {:ok, %{backend: "like", degraded: true, results: [_ | _]}} =
                Memory.search(@alice, "kubernetes")

@@ -5,7 +5,7 @@ defmodule SuperPi.Gateway.Server do
   """
 
   def child_spec(opts) do
-    port = Keyword.get(opts, :port) || Application.get_env(:super_pi, :gateway_port, 4000)
+    port = Keyword.get(opts, :port) || SuperPi.Config.get(:gateway_port, 4000)
     ip = Keyword.get(opts, :ip, {127, 0, 0, 1})
     token = Keyword.get(opts, :auth_token)
     authenticated? = SuperPi.Auth.required?() or (is_binary(token) and token != "")

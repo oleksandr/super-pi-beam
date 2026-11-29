@@ -40,5 +40,5 @@ defmodule SuperPi.Web.Search.SearxNG do
     end
   end
 
-  defp base_url(opts), do: Keyword.get(opts, :base_url) || System.get_env("SEARXNG_URL")
+  defp base_url(opts), do: Keyword.get(opts, :base_url) || SuperPi.Config.env("SEARXNG_URL")
 end

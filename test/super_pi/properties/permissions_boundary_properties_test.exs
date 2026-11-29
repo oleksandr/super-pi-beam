@@ -7,7 +7,7 @@ defmodule SuperPi.Properties.PermissionsBoundaryTest do
   mix `..`, `.` and a symlink that leads out of the workspace, so a lexical check that collapses
   `..` before it follows the link gives the wrong answer.
   """
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   use ExUnitProperties
 
   alias SuperPi.Durable.Storage

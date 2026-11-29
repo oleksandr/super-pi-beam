@@ -16,6 +16,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     """
 
     alias SuperPi.Conversation.Locator
+    alias SuperPi.Testing.Sandbox.WriterLock
     alias SuperPi.Testing.Wait
 
     @doc """
@@ -25,35 +26,71 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     connection. `:invariants` (default `false`, needs `:shared`) runs
     `SuperPi.Testing.Invariants.assert_invariants!/0` when the test ends, after the machines
     stopped. A violation fails the test. Call it from `setup` or from the test.
+
+    A shared checkout owns the whole node, so it stops every machine first. A checkout with
+    `shared: false` (`async: true` in `SuperPi.DataCase`) owns only its connection and touches no
+    machine of another test. Only the test process and the processes it starts with `Task` can use
+    that connection, so such a test must not start a conversation machine.
+
+    Tests of this kind run one at a time. SQLite has one writer, and a sandbox transaction that
+    writes holds the write lock until the test ends, so a second connection that writes fails at
+    once with "Database busy". PostgreSQL has the same bottleneck: every commit locks the global
+    `seq` row until the transaction ends, and a waiting query would hit the query timeout. So a
+    `shared: false` checkout takes a node-wide queue lock first. These tests still run beside the
+    async tests that do not use the database.
     """
     @spec checkout!(keyword()) :: :ok
     def checkout!(opts \\ []) do
-      stop_leaked_machines()
-      settle(fn -> Locator.all() == [] end, 2_000)
+      shared? = Keyword.get(opts, :shared, true)
+      # `SuperPi.Testing.Config` reads this to choose between a global and a per-test value.
+      Process.put(:super_pi_sandbox_shared, shared?)
+
+      if shared? do
+        stop_leaked_machines()
+        settle(fn -> Locator.all() == [] end, 2_000)
+      end
 
       repo = SuperPi.Repo.active_repo()
+      lock = if not shared?, do: WriterLock.acquire()
 
       owner =
-        Ecto.Adapters.SQL.Sandbox.start_owner!(repo, shared: Keyword.get(opts, :shared, true))
+        try do
+          owner = Ecto.Adapters.SQL.Sandbox.start_owner!(repo, shared: shared?)
 
-      if repo == SuperPi.Repo.SQLite,
-        do: Ecto.Adapters.SQL.query!(repo, "PRAGMA foreign_keys = ON")
+          if repo == SuperPi.Repo.SQLite,
+            do: Ecto.Adapters.SQL.query!(repo, "PRAGMA foreign_keys = ON")
 
-      check? = Keyword.get(opts, :invariants, false) and Keyword.get(opts, :shared, true)
+          owner
+        rescue
+          error ->
+            WriterLock.release(lock)
+            reraise error, __STACKTRACE__
+        end
+
+      check? = Keyword.get(opts, :invariants, false) and shared?
 
       ExUnit.Callbacks.on_exit(fn ->
-        await_quiet()
-        stop_leaked_machines()
-
         try do
-          if check?, do: check_invariants()
+          if shared? do
+            await_quiet()
+            stop_leaked_machines()
+          end
+
+          try do
+            if check?, do: check_invariants()
+          after
+            # SQLite hands out the same ids again after a rollback, so this test's cached rows go
+            # before the rollback lets the next writer in.
+            :ets.delete_all_objects(:super_pi_doc_cache)
+            Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+          end
         after
-          Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+          WriterLock.release(lock)
         end
       end)
 
       :ets.delete_all_objects(:super_pi_doc_cache)
-      :ets.delete_all_objects(:super_pi_deferred_pending)
+      if shared?, do: :ets.delete_all_objects(:super_pi_deferred_pending)
       :ok
     end
 
@@ -116,5 +153,58 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     rescue
       ExUnit.AssertionError -> :ok
     end
+  end
+
+  defmodule SuperPi.Testing.Sandbox.WriterLock do
+    @moduledoc false
+    # A FIFO mutex for the tests that use the sandbox with `async: true`. The holder is a
+    # token, not a process: the test process is gone when its `on_exit` rolls the transaction
+    # back, and the lock must be held until then. The server is not linked to a test, so it
+    # outlives them.
+
+    use GenServer
+
+    @spec acquire() :: reference()
+    def acquire do
+      pid =
+        case GenServer.start(__MODULE__, nil, name: __MODULE__) do
+          {:ok, pid} -> pid
+          {:error, {:already_started, pid}} -> pid
+        end
+
+      GenServer.call(pid, :acquire, :infinity)
+    end
+
+    @spec release(reference() | nil) :: :ok
+    def release(nil), do: :ok
+    def release(token), do: GenServer.cast(__MODULE__, {:release, token})
+
+    @impl true
+    def init(nil), do: {:ok, %{holder: nil, queue: :queue.new()}}
+
+    @impl true
+    def handle_call(:acquire, from, %{holder: nil} = state) do
+      token = make_ref()
+      GenServer.reply(from, token)
+      {:noreply, %{state | holder: token}}
+    end
+
+    def handle_call(:acquire, from, state),
+      do: {:noreply, %{state | queue: :queue.in(from, state.queue)}}
+
+    @impl true
+    def handle_cast({:release, token}, %{holder: token} = state) do
+      case :queue.out(state.queue) do
+        {{:value, from}, queue} ->
+          next = make_ref()
+          GenServer.reply(from, next)
+          {:noreply, %{state | holder: next, queue: queue}}
+
+        {:empty, queue} ->
+          {:noreply, %{state | holder: nil, queue: queue}}
+      end
+    end
+
+    def handle_cast({:release, _stale}, state), do: {:noreply, state}
   end
 end

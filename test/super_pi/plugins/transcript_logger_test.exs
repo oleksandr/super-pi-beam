@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.TranscriptLoggerTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Durable.Storage
   alias SuperPi.Plugins.TranscriptLogger, as: Brain

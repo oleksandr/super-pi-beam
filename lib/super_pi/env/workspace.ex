@@ -118,8 +118,7 @@ defmodule SuperPi.Env.Workspace do
   def build(%{"kind" => "scratch"} = cfg, ctx) do
     base =
       cfg["base"] ||
-        Application.get_env(
-          :super_pi,
+        SuperPi.Config.get(
           :scratch_dir,
           Path.join(System.tmp_dir!(), "super_pi_scratch")
         )
@@ -287,8 +286,7 @@ defmodule SuperPi.Env.Workspace do
       %{"kind" => "scratch"} = cfg ->
         base =
           cfg["base"] ||
-            Application.get_env(
-              :super_pi,
+            SuperPi.Config.get(
               :scratch_dir,
               Path.join(System.tmp_dir!(), "super_pi_scratch")
             )
@@ -311,13 +309,12 @@ defmodule SuperPi.Env.Workspace do
   def sweep(base \\ nil) do
     base =
       base ||
-        Application.get_env(
-          :super_pi,
+        SuperPi.Config.get(
           :scratch_dir,
           Path.join(System.tmp_dir!(), "super_pi_scratch")
         )
 
-    ttl = Application.get_env(:super_pi, :scratch_ttl_hours, 24) * 3600
+    ttl = SuperPi.Config.get(:scratch_ttl_hours, 24) * 3600
     now = Clock.system_seconds()
 
     for conv_dir <- ls_dirs(base), dir <- ls_dirs(conv_dir), stale?(dir, now, ttl), reduce: 0 do

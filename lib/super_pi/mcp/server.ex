@@ -664,7 +664,7 @@ defmodule SuperPi.MCP.Server do
   # The harness of direct tool calls, chosen on purpose: the connection's own (`:harness` in the
   # state), else `config :super_pi, :mcp_harness`, else the application default.
   defp connection_harness(state) do
-    case Map.get(state, :harness) || Application.get_env(:super_pi, :mcp_harness) do
+    case Map.get(state, :harness) || SuperPi.Config.get(:mcp_harness) do
       nil ->
         Harness.default()
 
@@ -737,11 +737,11 @@ defmodule SuperPi.MCP.Server do
       )
 
     conv = Storage.create_conversation!(agent: agent, owner: principal)
-    timeout = Application.get_env(:super_pi, :mcp_harness_task_timeout_ms, 60_000)
+    timeout = SuperPi.Config.get(:mcp_harness_task_timeout_ms, 60_000)
 
     # Supervised, not linked: a crashed machine must not take the MCP stdio server down.
     machine_opts =
-      [extensions: extensions] ++ Application.get_env(:super_pi, :mcp_harness_task_opts, [])
+      [extensions: extensions] ++ SuperPi.Config.get(:mcp_harness_task_opts, [])
 
     result =
       case SuperPi.Conversation.Locator.ensure_started(conv.id, machine_opts,

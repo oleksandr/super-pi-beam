@@ -204,7 +204,7 @@ defmodule SuperPi.Durable.Doc do
   end
 
   defp ttl do
-    case Application.get_env(:super_pi, :doc_cache_ttl_ms, :auto) do
+    case SuperPi.Config.get(:doc_cache_ttl_ms, :auto) do
       :auto -> if Node.list() == [], do: :infinity, else: 5_000
       other -> other
     end

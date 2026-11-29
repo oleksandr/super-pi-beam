@@ -46,8 +46,8 @@ defmodule SuperPi.Plugins.JevRouter do
         [
           Keyword.get(merged_opts, :planning_model),
           Keyword.get(merged_opts, :implementation_model),
-          System.get_env("JEV_PLANNING_MODEL"),
-          System.get_env("JEV_IMPLEMENTATION_MODEL")
+          SuperPi.Config.env("JEV_PLANNING_MODEL"),
+          SuperPi.Config.env("JEV_IMPLEMENTATION_MODEL")
         ],
         &is_binary/1
       )
@@ -57,12 +57,12 @@ defmodule SuperPi.Plugins.JevRouter do
     else
       planning_model =
         Keyword.get(merged_opts, :planning_model) ||
-          System.get_env("JEV_PLANNING_MODEL") ||
+          SuperPi.Config.env("JEV_PLANNING_MODEL") ||
           @default_planning_model
 
       implementation_model =
         Keyword.get(merged_opts, :implementation_model) ||
-          System.get_env("JEV_IMPLEMENTATION_MODEL") ||
+          SuperPi.Config.env("JEV_IMPLEMENTATION_MODEL") ||
           @default_implementation_model
 
       edit_tools = Keyword.get(merged_opts, :edit_tools, @default_edit_tools)

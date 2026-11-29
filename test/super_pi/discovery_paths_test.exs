@@ -1,24 +1,11 @@
 defmodule SuperPi.DiscoveryPathsTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.Discovery
+  alias SuperPi.Testing.Config, as: TestConfig
 
   setup do
-    keys = [:app_data_dir, :global_config_dir, :discovery_roots]
-    saved = Enum.map(keys, &{&1, Application.fetch_env(:super_pi, &1)})
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {k, {:ok, v}} -> Application.put_env(:super_pi, k, v)
-        {k, :error} -> Application.delete_env(:super_pi, k)
-      end)
-
-      System.delete_env("SUPER_PI_DATA_DIR")
-      System.delete_env("SUPER_PI_CONFIG_DIR")
-      System.delete_env("SUPER_PI_DISCOVERY_ROOTS")
-    end)
-
-    Enum.each(keys, &Application.delete_env(:super_pi, &1))
+    Enum.each([:app_data_dir, :global_config_dir, :discovery_roots], &TestConfig.delete/1)
     :ok
   end
 
@@ -31,15 +18,15 @@ defmodule SuperPi.DiscoveryPathsTest do
   end
 
   test "app env wins over the environment variable" do
-    System.put_env("SUPER_PI_DATA_DIR", "/from/env")
+    TestConfig.put_env("SUPER_PI_DATA_DIR", "/from/env")
     assert Discovery.default_app_data_dir() == "/from/env"
 
-    Application.put_env(:super_pi, :app_data_dir, "/from/app")
+    TestConfig.put(:app_data_dir, "/from/app")
     assert Discovery.default_app_data_dir() == "/from/app"
   end
 
   test "global config dir is configurable" do
-    System.put_env("SUPER_PI_CONFIG_DIR", "/cfg")
+    TestConfig.put_env("SUPER_PI_CONFIG_DIR", "/cfg")
     assert Discovery.default_global_config_dir() == "/cfg"
   end
 
@@ -62,8 +49,8 @@ defmodule SuperPi.DiscoveryPathsTest do
 
     on_exit(fn -> File.rm_rf!(tmp) end)
 
-    Application.put_env(:super_pi, :global_config_dir, global)
-    Application.put_env(:super_pi, :discovery_roots, [extra])
+    TestConfig.put(:global_config_dir, global)
+    TestConfig.put(:discovery_roots, [extra])
     ws = Path.join(tmp, "ws")
     File.mkdir_p!(ws)
 
@@ -75,7 +62,7 @@ defmodule SuperPi.DiscoveryPathsTest do
   end
 
   test "an explicit :global_config_dir option ignores extra roots" do
-    Application.put_env(:super_pi, :discovery_roots, ["/should/not/be/used"])
+    TestConfig.put(:discovery_roots, ["/should/not/be/used"])
     tmp = Path.join(System.tmp_dir!(), "dq_#{System.unique_integer([:positive])}")
     File.mkdir_p!(tmp)
     on_exit(fn -> File.rm_rf!(tmp) end)

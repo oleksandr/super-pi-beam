@@ -9,7 +9,7 @@ defmodule SuperPi.Properties.MemoryTest do
 
   The migration property for the `memories` tables is in `migration_properties_test.exs`.
   """
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
   use ExUnitProperties
 
   alias SuperPi.Durable.Schemas.Memory, as: Note

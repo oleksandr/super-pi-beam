@@ -1,5 +1,5 @@
 defmodule SuperPi.EnvTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   use ExUnitProperties
 
   alias SuperPi.Env.{Local, SandboxRunner}

@@ -206,7 +206,7 @@ defmodule SuperPi.Plugins.Subagent do
 
   defp parse_args(args, config) when is_map(args) do
     default_timeout =
-      config_timeout(config) || Application.get_env(:super_pi, :subagent_timeout_ms, 120_000)
+      config_timeout(config) || SuperPi.Config.get(:subagent_timeout_ms, 120_000)
 
     # The model may shorten the timeout but never raise it above the configured limit.
     timeout_ms = min(positive_int(args["timeout_ms"]) || default_timeout, default_timeout)
@@ -442,7 +442,7 @@ defmodule SuperPi.Plugins.Subagent do
 
   defp lower_of(a, b), do: if(Permissions.rank_of(a) <= Permissions.rank_of(b), do: a, else: b)
 
-  defp max_depth, do: Application.get_env(:super_pi, :subagent_max_depth, 1)
+  defp max_depth, do: SuperPi.Config.get(:subagent_max_depth, 1)
 
   # --- Results ---
 

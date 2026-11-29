@@ -26,9 +26,9 @@ defmodule SuperPi.Artifacts do
 
   @name_rule ~r{\A[A-Za-z0-9._\-]+(/[A-Za-z0-9._\-]+)*\z}
 
-  def store, do: Application.get_env(:super_pi, :artifact_store, SuperPi.Artifacts.Ecto)
-  def max_bytes, do: Application.get_env(:super_pi, :artifact_max_bytes, 10 * 1024 * 1024)
-  def max_count, do: Application.get_env(:super_pi, :artifact_max_count, 200)
+  def store, do: SuperPi.Config.get(:artifact_store, SuperPi.Artifacts.Ecto)
+  def max_bytes, do: SuperPi.Config.get(:artifact_max_bytes, 10 * 1024 * 1024)
+  def max_count, do: SuperPi.Config.get(:artifact_max_count, 200)
 
   @doc "Validates an artifact name."
   @spec valid_name?(term()) :: boolean()

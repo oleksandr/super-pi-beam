@@ -194,7 +194,7 @@ defmodule SuperPi.Plugins.Permissions do
   defdelegate clamp_mode(agent_cfg), to: ExecutionMode, as: :clamp
 
   defp policy_mode(key, fallback) do
-    case Application.get_env(:super_pi, :permissions, []) do
+    case SuperPi.Config.get(:permissions, []) do
       cfg when is_list(cfg) or is_map(cfg) -> normalize_mode(Access.get(cfg, key)) || fallback
       _ -> fallback
     end
@@ -655,7 +655,7 @@ defmodule SuperPi.Plugins.Permissions do
   defp merge_setting(_key, _low, high), do: high
 
   defp app_policy do
-    case Application.get_env(:super_pi, :permissions, []) do
+    case SuperPi.Config.get(:permissions, []) do
       cfg when is_list(cfg) -> cfg |> Map.new(fn {k, v} -> {to_string(k), v} end)
       cfg when is_map(cfg) -> Map.new(cfg, fn {k, v} -> {to_string(k), v} end)
       _ -> %{}

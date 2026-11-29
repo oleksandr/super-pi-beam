@@ -34,7 +34,7 @@ defmodule SuperPi.UI.PermissionPrompt do
   """
   @spec ask(map(), map()) :: answer()
   def ask(ctx, fields) do
-    timeout = Application.get_env(:super_pi, :permission_prompt_timeout_ms, 120_000)
+    timeout = SuperPi.Config.get(:permission_prompt_timeout_ms, 120_000)
 
     request =
       fields

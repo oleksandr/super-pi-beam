@@ -57,8 +57,8 @@ defmodule SuperPi.Testing.Contracts.Provider do
   part in the `text` fixture only, through the exception `mock_echo_only`, and the suite checks
   that the echo is consistent.
 
-  The generated module is not `async`, because it points providers at the fake through
-  `Application` env.
+  The generated module is `async`: it points providers at the fake through
+  `SuperPi.Testing.Config`, which only the test sees.
 
   ## Compilation
 
@@ -338,7 +338,7 @@ defmodule SuperPi.Testing.Contracts.Provider do
   @doc false
   defmacro __using__(opts) do
     quote bind_quoted: [opts: opts] do
-      use ExUnit.Case, async: false
+      use ExUnit.Case, async: true
 
       alias SuperPi.Testing.Contracts.Provider, as: ProviderContract
       alias SuperPi.Testing.FakeLLM
@@ -352,7 +352,7 @@ defmodule SuperPi.Testing.Contracts.Provider do
 
       setup do
         for key <- ["GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
-            do: System.delete_env(key)
+            do: SuperPi.Testing.Config.delete_env(key)
 
         :ok
       end

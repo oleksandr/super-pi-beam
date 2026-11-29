@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.GitCheckpointTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Plugins.GitCheckpoint
 

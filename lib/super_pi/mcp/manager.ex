@@ -73,7 +73,7 @@ defmodule SuperPi.MCP.Manager do
   @spec ensure_started(keyword()) :: [map()]
   def ensure_started(opts \\ []) do
     ensure_routes!()
-    timeout = Application.get_env(:super_pi, :mcp_startup_timeout_ms, 10_000)
+    timeout = SuperPi.Config.get(:mcp_startup_timeout_ms, 10_000)
 
     specs = opts |> TranscriptLogger.mcp_specs() |> Enum.sort_by(&elem(&1, 0))
 
@@ -109,7 +109,7 @@ defmodule SuperPi.MCP.Manager do
   @spec add_servers(term(), [map()]) :: [map()]
   def add_servers(conversation_id, servers) when is_list(servers) do
     ensure_routes!()
-    timeout = Application.get_env(:super_pi, :mcp_startup_timeout_ms, 10_000)
+    timeout = SuperPi.Config.get(:mcp_startup_timeout_ms, 10_000)
 
     results =
       for %{"name" => name} = server <- servers, is_binary(name), name != "" do
@@ -188,7 +188,7 @@ defmodule SuperPi.MCP.Manager do
 
     with {route_scope, server, tool} <- route(scope, exposed_name),
          {:ok, pid} <- lookup_client(route_scope, server),
-         timeout = Application.get_env(:super_pi, :mcp_call_timeout_ms, 60_000),
+         timeout = SuperPi.Config.get(:mcp_call_timeout_ms, 60_000),
          {:ok, result} <- Client.call_tool(pid, tool, args, timeout) do
       to_tool_result(result, server, tool)
     else
@@ -340,7 +340,7 @@ defmodule SuperPi.MCP.Manager do
   # `:global` tools join the shared catalog. A conversation's tools stay in the routes table, with
   # their spec, and are always `:direct`: the client handed them over to be used.
   defp register_tools(scope, server, pid) do
-    exposure = Application.get_env(:super_pi, :mcp_tool_exposure, :direct)
+    exposure = SuperPi.Config.get(:mcp_tool_exposure, :direct)
 
     pid
     |> Client.tools()

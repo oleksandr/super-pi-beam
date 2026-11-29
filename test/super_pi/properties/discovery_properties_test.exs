@@ -2,31 +2,19 @@ defmodule SuperPi.Properties.DiscoveryTest do
   @moduledoc """
   Properties of skill discovery tiers and of directory resolution (`SuperPi.Discovery`).
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
   use ExUnitProperties
 
   alias SuperPi.Discovery
+  alias SuperPi.Testing.Config, as: TestConfig
 
   @names ["alpha", "beta", "gamma", "delta", "eps"]
 
   setup do
-    keys = [:app_data_dir, :global_config_dir, :discovery_roots]
-    saved = Enum.map(keys, &{&1, Application.fetch_env(:super_pi, &1)})
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {k, {:ok, v}} -> Application.put_env(:super_pi, k, v)
-        {k, :error} -> Application.delete_env(:super_pi, k)
-      end)
-
-      for v <- ["SUPER_PI_DATA_DIR", "SUPER_PI_CONFIG_DIR", "SUPER_PI_DISCOVERY_ROOTS"],
-          do: System.delete_env(v)
-    end)
-
-    Enum.each(keys, &Application.delete_env(:super_pi, &1))
+    Enum.each([:app_data_dir, :global_config_dir, :discovery_roots], &TestConfig.delete/1)
 
     for v <- ["SUPER_PI_DATA_DIR", "SUPER_PI_CONFIG_DIR", "SUPER_PI_DISCOVERY_ROOTS"],
-        do: System.delete_env(v)
+        do: TestConfig.delete_env(v)
 
     :ok
   end
@@ -68,8 +56,8 @@ defmodule SuperPi.Properties.DiscoveryTest do
         write_skill!(root, name, marker)
       end
 
-      Application.put_env(:super_pi, :global_config_dir, glob)
-      Application.put_env(:super_pi, :discovery_roots, [e1, e2])
+      TestConfig.put(:global_config_dir, glob)
+      TestConfig.put(:discovery_roots, [e1, e2])
       skills = Discovery.discover_skills([ws], app_data_dir: Path.join(tmp, "data"))
 
       found = Enum.map(skills, & &1.name)
@@ -95,10 +83,10 @@ defmodule SuperPi.Properties.DiscoveryTest do
 
   property "directory resolution is: app env, then environment variable, then the OS default" do
     check all(app? <- boolean(), env? <- boolean(), max_runs: 40) do
-      Application.delete_env(:super_pi, :app_data_dir)
-      System.delete_env("SUPER_PI_DATA_DIR")
-      if app?, do: Application.put_env(:super_pi, :app_data_dir, "/p/app")
-      if env?, do: System.put_env("SUPER_PI_DATA_DIR", "/p/env")
+      TestConfig.delete(:app_data_dir)
+      TestConfig.delete_env("SUPER_PI_DATA_DIR")
+      if app?, do: TestConfig.put(:app_data_dir, "/p/app")
+      if env?, do: TestConfig.put_env("SUPER_PI_DATA_DIR", "/p/env")
 
       expected =
         cond do
@@ -126,8 +114,8 @@ defmodule SuperPi.Properties.DiscoveryTest do
             max_runs: 30
           ) do
       sep = if match?({:win32, _}, :os.type()), do: ";", else: ":"
-      Application.delete_env(:super_pi, :discovery_roots)
-      System.put_env("SUPER_PI_DISCOVERY_ROOTS", Enum.join(roots, sep))
+      TestConfig.delete(:discovery_roots)
+      TestConfig.put_env("SUPER_PI_DISCOVERY_ROOTS", Enum.join(roots, sep))
       assert Discovery.extra_roots() == roots
     end
   end

@@ -39,7 +39,7 @@ defmodule SuperPi.MCP.Sessions do
     create_table()
     prune()
 
-    if :ets.info(@table, :size) >= Application.get_env(:super_pi, :mcp_max_sessions, @default_max) do
+    if :ets.info(@table, :size) >= SuperPi.Config.get(:mcp_max_sessions, @default_max) do
       {:error, :full}
     else
       id = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
@@ -106,6 +106,6 @@ defmodule SuperPi.MCP.Sessions do
     :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:<, :"$1", cutoff}], [true]}])
   end
 
-  defp ttl, do: Application.get_env(:super_pi, :mcp_session_ttl_ms, @default_ttl_ms)
+  defp ttl, do: SuperPi.Config.get(:mcp_session_ttl_ms, @default_ttl_ms)
   defp now, do: Clock.monotonic_ms()
 end

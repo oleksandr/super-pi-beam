@@ -103,7 +103,7 @@ defmodule SuperPi.Plugins.Questionnaire do
   def tool_spec, do: @tool_spec
 
   defp ask(questions, ctx) do
-    timeout = Application.get_env(:super_pi, :questionnaire_timeout_ms, 600_000)
+    timeout = SuperPi.Config.get(:questionnaire_timeout_ms, 600_000)
     request = %{"kind" => "questionnaire", "questions" => questions}
 
     case SuperPi.UI.Broker.ask(Map.get(ctx, :conversation_id), request, timeout) do

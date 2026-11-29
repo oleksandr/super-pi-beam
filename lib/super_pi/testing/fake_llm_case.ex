@@ -16,23 +16,12 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
         end
 
     `start!/1` and `point!/2` call `ExUnit.Callbacks`, so use them in `setup` or in a test.
-    `point!/2` changes `Application` env: tests that call it must not be `async: true`.
     """
 
     import ExUnit.Assertions
 
+    alias SuperPi.Testing.Config
     alias SuperPi.Testing.FakeLLM
-
-    @env_keys [
-      :mock_llm,
-      :anthropic_api_key,
-      :anthropic_base_url,
-      :openai_api_key,
-      :openai_base_url,
-      :gemini_api_key,
-      :gemini_base_url,
-      :openai_auth_command
-    ]
 
     @doc "Starts a `FakeLLM` under the test supervisor. Options are those of `FakeLLM.start_link/1`."
     @spec start!(keyword()) :: pid()
@@ -42,35 +31,28 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
 
     @doc """
     Points a provider (`:anthropic`, `:openai` or `:gemini`) at `fake`, with a test key, and turns
-    mock mode off. The previous configuration comes back when the test exits.
+    mock mode off. It sets `SuperPi.Testing.Config` overrides, so they end with the test and only
+    the test process (and the processes it starts) sees them. A provider that runs in another
+    process, such as a machine, reads the real configuration.
     """
     @spec point!(pid(), :anthropic | :openai | :gemini) :: :ok
     def point!(fake, provider) do
-      saved = Enum.map(@env_keys, &{&1, Application.fetch_env(:super_pi, &1)})
-
-      ExUnit.Callbacks.on_exit(fn ->
-        Enum.each(saved, fn
-          {key, {:ok, value}} -> Application.put_env(:super_pi, key, value)
-          {key, :error} -> Application.delete_env(:super_pi, key)
-        end)
-      end)
-
       url = FakeLLM.url(fake)
-      Application.put_env(:super_pi, :mock_llm, false)
+      Config.put(:mock_llm, false)
 
       case provider do
         :anthropic ->
-          Application.put_env(:super_pi, :anthropic_api_key, "sk-ant-test")
-          Application.put_env(:super_pi, :anthropic_base_url, url)
+          Config.put(:anthropic_api_key, "sk-ant-test")
+          Config.put(:anthropic_base_url, url)
 
         :openai ->
-          Application.delete_env(:super_pi, :openai_auth_command)
-          Application.put_env(:super_pi, :openai_api_key, "sk-test")
-          Application.put_env(:super_pi, :openai_base_url, url <> "/v1")
+          Config.delete(:openai_auth_command)
+          Config.put(:openai_api_key, "sk-test")
+          Config.put(:openai_base_url, url <> "/v1")
 
         :gemini ->
-          Application.put_env(:super_pi, :gemini_api_key, "gemini-test")
-          Application.put_env(:super_pi, :gemini_base_url, url <> "/v1beta/models")
+          Config.put(:gemini_api_key, "gemini-test")
+          Config.put(:gemini_base_url, url <> "/v1beta/models")
       end
 
       :ok

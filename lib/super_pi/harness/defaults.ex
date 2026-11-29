@@ -26,7 +26,7 @@ defmodule SuperPi.Harness.Defaults do
 
   @doc "Model for a harness that does not name one. Set it with `config :super_pi, :default_model`."
   @spec default_model() :: String.t()
-  def default_model, do: Application.get_env(:super_pi, :default_model) || @fallback_model
+  def default_model, do: SuperPi.Config.get(:default_model) || @fallback_model
 
   @doc """
   Options for `SuperPi.Plugins.JevRouter` from `config :super_pi, :planning_model` and
@@ -36,7 +36,7 @@ defmodule SuperPi.Harness.Defaults do
   @spec model_route() :: keyword()
   def model_route do
     for key <- [:planning_model, :implementation_model],
-        model = Application.get_env(:super_pi, key),
+        model = SuperPi.Config.get(key),
         is_binary(model),
         do: {key, model}
   end

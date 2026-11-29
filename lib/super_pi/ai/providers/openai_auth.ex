@@ -115,7 +115,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   defp token_ttl_ms(token) do
     configured_ttl =
-      Application.get_env(:super_pi, :openai_auth_cache_ttl_ms, @default_cache_ttl_ms)
+      SuperPi.Config.get(:openai_auth_cache_ttl_ms, @default_cache_ttl_ms)
 
     ttl = if is_integer(configured_ttl) and configured_ttl >= 0, do: configured_ttl, else: 0
 
@@ -138,7 +138,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
   end
 
   defp timeout_ms do
-    case Application.get_env(:super_pi, :openai_auth_timeout_ms, @default_timeout_ms) do
+    case SuperPi.Config.get(:openai_auth_timeout_ms, @default_timeout_ms) do
       n when is_integer(n) and n > 0 -> n
       _ -> @default_timeout_ms
     end

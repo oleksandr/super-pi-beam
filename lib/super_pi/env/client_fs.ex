@@ -49,7 +49,7 @@ defmodule SuperPi.Env.ClientFS do
   @doc "The `:fs_delegation` setting."
   @spec mode() :: :unsaved_only | :never | :always
   def mode do
-    case Application.get_env(:super_pi, :acp, []) |> Access.get(:fs_delegation) do
+    case SuperPi.Config.get(:acp, []) |> Access.get(:fs_delegation) do
       m when m in [:never, :always] -> m
       _ -> :unsaved_only
     end

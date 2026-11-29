@@ -2,7 +2,7 @@ defmodule SuperPi.Plugins.WebTest do
   @moduledoc """
   The plugin end to end, offline: HTTP goes to a `plug:` function through the plugin's `fetch:` option.
   """
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Artifacts
   alias SuperPi.Durable.Storage

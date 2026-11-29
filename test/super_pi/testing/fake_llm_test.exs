@@ -4,10 +4,11 @@ defmodule SuperPi.Testing.FakeLLMTest do
   fault test would pass without the fault if the server ignored it, so each test also checks
   the effect: a recorded request, an armed timer, a parked connection.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SuperPi.AI.Providers.{Anthropic, Gemini, OpenAI}
   alias SuperPi.Testing.{Clock, FakeLLM}
+  alias SuperPi.Testing.Config, as: TestConfig
   alias SuperPi.TestSupport.FakeLLMCase
 
   # One row per wire format: the provider that speaks it, a model that selects it, and the path
@@ -22,9 +23,9 @@ defmodule SuperPi.Testing.FakeLLMTest do
   @tool_args %{"path" => "lib", "depth" => 2}
 
   setup do
-    System.delete_env("GEMINI_API_KEY")
-    System.delete_env("OPENAI_API_KEY")
-    System.delete_env("ANTHROPIC_API_KEY")
+    TestConfig.delete_env("GEMINI_API_KEY")
+    TestConfig.delete_env("OPENAI_API_KEY")
+    TestConfig.delete_env("ANTHROPIC_API_KEY")
     fake = FakeLLMCase.start!()
     %{fake: fake}
   end
@@ -222,7 +223,7 @@ defmodule SuperPi.Testing.FakeLLMTest do
 
       # The provider retries a 500, so the status and the message are read off the wire.
       raw = fn tag ->
-        url = Application.fetch_env!(:super_pi, :anthropic_base_url) <> "/v1/messages"
+        url = SuperPi.Config.get(:anthropic_base_url) <> "/v1/messages"
 
         response =
           Req.post!(url,

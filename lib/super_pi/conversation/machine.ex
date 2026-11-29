@@ -259,7 +259,7 @@ defmodule SuperPi.Conversation.Machine do
   # does not depend on the wake job alone. The job and the timer can both fire: the first one
   # starts the task, the other finds it started and does nothing.
   defp resume_or_idle(%__MODULE__{} = data) do
-    resume? = Application.get_env(:super_pi, :resume_pending_turns, true)
+    resume? = SuperPi.Config.get(:resume_pending_turns, true)
     parked = if resume?, do: TaskEngine.next_waiting_generation(data.conversation_id)
 
     pending =
@@ -357,7 +357,7 @@ defmodule SuperPi.Conversation.Machine do
   # Starts the configured MCP servers (once per server) so their tools are in the catalog
   # before the first request. A failure is logged by the manager and never stops the conversation.
   defp start_mcp_clients(conv_id) do
-    if Application.get_env(:super_pi, :mcp_clients, true) do
+    if SuperPi.Config.get(:mcp_clients, true) do
       agent = Doc.snapshot("conversation", conv_id, "pi.agent") || %{}
 
       opts =
@@ -1883,7 +1883,7 @@ defmodule SuperPi.Conversation.Machine do
     end)
   end
 
-  defp await_poll_ms, do: Application.get_env(:super_pi, :await_poll_ms, 5_000)
+  defp await_poll_ms, do: SuperPi.Config.get(:await_poll_ms, 5_000)
 
   # Decides from the durable task, not from a message: the wake-up may have come before the machine
   # parked (the children were quick), or while no machine ran.
@@ -2136,7 +2136,7 @@ defmodule SuperPi.Conversation.Machine do
     %__MODULE__{data | active_llm_task: nil, llm_deadline_timer: nil}
   end
 
-  defp llm_call_deadline_ms, do: Application.get_env(:super_pi, :llm_call_deadline_ms, 600_000)
+  defp llm_call_deadline_ms, do: SuperPi.Config.get(:llm_call_deadline_ms, 600_000)
 
   defp default_llm_responder(payload, ctx) do
     model = to_string(Map.get(payload, :model, ""))

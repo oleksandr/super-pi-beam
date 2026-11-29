@@ -35,7 +35,7 @@ defmodule SuperPi.Drain do
   `{:timeout, busy_conversation_ids}`.
   """
   def drain(timeout \\ nil) do
-    timeout = timeout || Application.get_env(:super_pi, :drain_timeout_ms, 30_000)
+    timeout = timeout || SuperPi.Config.get(:drain_timeout_ms, 30_000)
     stop_accepting()
 
     Logger.info(

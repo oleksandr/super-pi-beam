@@ -1,5 +1,5 @@
 defmodule SuperPi.Plugins.ProtectedPathsTest do
-  use SuperPi.DataCase, async: false
+  use SuperPi.DataCase, async: true
 
   alias SuperPi.Harness.Code, as: CodeHarness
   alias SuperPi.Plugins.ProtectedPaths

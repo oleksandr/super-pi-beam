@@ -338,7 +338,7 @@ defmodule SuperPi.Schedule do
         {:ok, :skipped}
 
       {:ok, {%Schedule{} = s, conv_id, task}} ->
-        if Keyword.get(opts, :start, Application.get_env(:super_pi, :scheduler_autostart, true)),
+        if Keyword.get(opts, :start, SuperPi.Config.get(:scheduler_autostart, true)),
           do: start_machine(s, conv_id)
 
         {:ok, task.id}
@@ -466,7 +466,7 @@ defmodule SuperPi.Schedule do
 
   defp start_machine(%Schedule{} = s, conv_id) do
     machine_opts =
-      [extensions: extensions(s)] ++ Application.get_env(:super_pi, :scheduler_machine_opts, [])
+      [extensions: extensions(s)] ++ SuperPi.Config.get(:scheduler_machine_opts, [])
 
     case Locator.ensure_started(conv_id, machine_opts) do
       {:ok, pid} ->
