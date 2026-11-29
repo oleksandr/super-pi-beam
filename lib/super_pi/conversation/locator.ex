@@ -31,6 +31,7 @@ defmodule SuperPi.Conversation.Locator do
   alias SuperPi.Conversation.Machine
 
   @registry SuperPi.ConversationRegistry
+  @start_timeout_ms 5_000
 
   def registry, do: @registry
   def key(conversation_id), do: {:conversation_machine, conversation_id}
@@ -117,7 +118,7 @@ defmodule SuperPi.Conversation.Locator do
     result =
       case supervision do
         :local -> DynamicSupervisor.start_child(SuperPi.LocalMachineSupervisor, spec)
-        _ -> Horde.DynamicSupervisor.start_child(SuperPi.MachineSupervisor, spec)
+        _ -> horde_start_child(spec)
       end
 
     case result do
@@ -142,6 +143,23 @@ defmodule SuperPi.Conversation.Locator do
         )
 
         other
+    end
+  end
+
+  # `Horde.DynamicSupervisor.start_child/2` waits for a reply without a deadline. When the node
+  # that the supervisor chose has just died, but this node still counts it as a member, the request
+  # goes to the dead node and no reply ever comes. Bound the wait. The caller retries, and by
+  # then the membership has changed.
+  defp horde_start_child(spec) do
+    task =
+      Task.Supervisor.async_nolink(SuperPi.ToolTaskSupervisor, fn ->
+        Horde.DynamicSupervisor.start_child(SuperPi.MachineSupervisor, spec)
+      end)
+
+    case Task.yield(task, @start_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} -> {:error, {:start_failed, reason}}
+      nil -> {:error, :start_timeout}
     end
   end
 

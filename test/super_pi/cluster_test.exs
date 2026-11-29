@@ -502,7 +502,9 @@ defmodule SuperPi.ClusterTest do
           "the child's turn to start"
         )
 
-        pid = owner_of(a, child_id)
+        # `probe` is the machine. A registry lookup on `a` right after the start can miss: the replica
+        # on another node lags by the Horde sync interval.
+        pid = probe
         survivors = peers -- [host]
 
         wait_until(

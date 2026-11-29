@@ -104,6 +104,7 @@ defmodule SuperPi.Application do
        name: SuperPi.MachineSupervisor,
        strategy: :one_for_one,
        members: :auto,
+       distribution_strategy: SuperPi.Conversation.Placement,
        max_restarts: @machine_restarts,
        max_seconds: @machine_restart_window_s},
       {DynamicSupervisor,

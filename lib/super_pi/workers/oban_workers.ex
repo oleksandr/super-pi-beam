@@ -242,14 +242,14 @@ defmodule SuperPi.Workers.SubagentWorker do
     end
   end
 
-  # The restarted machine resumes the pending turn and settles the task. Make sure one runs, then wait.
-  defp take_over(task_id, child_id, opts, deadline, timeout_ms) do
-    with {:ok, _pid} <- start_machine(child_id, opts) do
-      await_settled(task_id, deadline, timeout_ms)
-    end
-  end
+  # The restarted machine resumes the pending turn and settles the task. Make sure one runs, then
+  # wait. The wait checks again on every poll: right after a node loss the registry may still hold
+  # the dead machine (so the first check finds a pid that is gone), and Horde does not always
+  # restart the machine itself.
+  defp take_over(task_id, child_id, opts, deadline, timeout_ms),
+    do: await_settled(task_id, child_id, opts, deadline, timeout_ms)
 
-  defp await_settled(task_id, deadline, timeout_ms) do
+  defp await_settled(task_id, child_id, opts, deadline, timeout_ms) do
     cond do
       settled?(task_id) ->
         :settled
@@ -258,9 +258,17 @@ defmodule SuperPi.Workers.SubagentWorker do
         {:timeout, "timed out after #{timeout_ms} ms"}
 
       true ->
+        keep_machine(child_id, opts)
         Process.sleep(@poll_ms)
-        await_settled(task_id, deadline, timeout_ms)
+        await_settled(task_id, child_id, opts, deadline, timeout_ms)
     end
+  end
+
+  # A failed or timed out start is retried on the next poll, until the deadline.
+  defp keep_machine(child_id, opts) do
+    Locator.ensure_started(child_id, opts)
+  catch
+    :exit, _ -> :ok
   end
 
   # The outcome is recorded before the machine is cancelled: the machine's own settle of a cancelled
