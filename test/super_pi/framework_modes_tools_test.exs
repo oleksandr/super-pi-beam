@@ -123,6 +123,27 @@ defmodule SuperPi.FrameworkModesToolsTest do
     assert PluginTools.execute("lookup_fact", %{}, %{agent: agent}) == :unhandled
   end
 
+  test "a tool whose provider left the extension list is refused" do
+    agent = ResearchHarness.agent_defaults()
+    assert Atom.to_string(ResearchTools) in agent["toolProviders"]
+
+    assert %{"is_error" => true, "output" => output} =
+             PluginTools.execute("lookup_fact", %{}, %{agent: agent, extensions: [Permissions]})
+
+    assert output =~ "lookup_fact"
+    assert output =~ "not enabled"
+
+    for extensions <- [ResearchHarness.extensions(), [{ResearchTools, []}]] do
+      assert %{"output" => "handled by owner: lookup_fact"} =
+               PluginTools.execute("lookup_fact", %{}, %{agent: agent, extensions: extensions})
+    end
+
+    conv = Storage.create_conversation!(agent: agent)
+
+    assert %{"is_error" => true} =
+             Tools.execute("lookup_fact", %{}, %{conversation_id: conv.id, extensions: []})
+  end
+
   test "declared administrative tools work in plan without core name branches" do
     agent = ResearchHarness.agent_defaults()
     conv = Storage.create_conversation!(agent: agent)

@@ -27,6 +27,37 @@ defmodule SuperPi.CommandRulesTest do
     end
   end
 
+  describe "save lock" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "rules_lock_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      agent = %{"appDataDir" => dir}
+      %{agent: agent, lock: CommandRules.path(agent) <> ".lock"}
+    end
+
+    test "a lock directory older than 30 s is broken and the rule is saved", %{
+      agent: agent,
+      lock: lock
+    } do
+      File.mkdir!(lock)
+      File.touch!(lock, System.os_time(:second) - 60)
+
+      assert :ok = CommandRules.save(agent, [["make", "test"]])
+      assert CommandRules.load(agent) == [["make", "test"]]
+      refute File.exists?(lock)
+    end
+
+    test "a fresh lock directory still blocks the save", %{agent: agent, lock: lock} do
+      File.mkdir!(lock)
+
+      assert {:error, message} = CommandRules.save(agent, [["make", "test"]])
+      assert message =~ "busy"
+      assert File.dir?(lock)
+      assert CommandRules.load(agent) == []
+    end
+  end
+
   test "every position in a chain is checked and prefixes match whole words" do
     for command <- [
           "git push && git status",

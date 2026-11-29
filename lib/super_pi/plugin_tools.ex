@@ -94,10 +94,31 @@ defmodule SuperPi.PluginTools do
     end
   end
 
+  @doc """
+  Runs a plugin tool through its owner. `toolProviders` in the stored agent names the owner, so
+  when `ctx` carries `:extensions` (the machine always sets it), the owner must also be in that
+  list. A plugin that left the harness then cannot run its tools from a stale snapshot.
+  """
   def execute(name, args, ctx) do
     case declaration(name, agent(ctx)) do
-      {mod, _spec} -> mod.execute_tool(name, args, ctx)
-      nil -> :unhandled
+      {mod, _spec} ->
+        if enabled?(mod, ctx),
+          do: mod.execute_tool(name, args, ctx),
+          else: %{
+            "is_error" => true,
+            "output" => "Tool #{name} is not enabled: its plugin is not in this harness.",
+            "details" => %{}
+          }
+
+      nil ->
+        :unhandled
+    end
+  end
+
+  defp enabled?(mod, ctx) do
+    case ctx[:extensions] do
+      extensions when is_list(extensions) -> Enum.any?(extensions, &(module(&1) == mod))
+      _ -> true
     end
   end
 

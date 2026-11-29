@@ -398,17 +398,17 @@ defmodule SuperPi.CLI do
         {:error, "Permission flags conflict with the selected mode."}
 
       flags.workflow ->
-        with {:ok, updated} <- SessionModes.select(agent, flags.workflow) do
+        with {:ok, updated} <- SessionModes.select(agent, flags.workflow, operator: true) do
           if flags.mode && flags.mode != updated["executionMode"],
             do: {:error, "Permission flags conflict with the selected mode."},
             else: {:ok, updated}
         end
 
       SessionModes.custom?(agent) and flags.dangerously_skip_permissions ->
-        SessionModes.select(agent, "auto")
+        SessionModes.select(agent, "auto", operator: true)
 
       flags.mode && SessionModes.custom?(agent) ->
-        SessionModes.select(agent, flags.mode)
+        SessionModes.select(agent, flags.mode, operator: true)
 
       flags.mode ->
         {:ok, agent}

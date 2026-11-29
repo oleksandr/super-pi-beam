@@ -39,7 +39,12 @@ defmodule SuperPi.SessionModes do
     )
   end
 
-  def select(agent, id) do
+  @doc """
+  Selects a session mode. `operator: true` marks a choice made by the person running the process
+  (CLI flags). A provider may then accept a mode it does not declare. Model and remote-client
+  selections leave it unset.
+  """
+  def select(agent, id, opts \\ []) do
     result =
       case provider(agent) do
         nil ->
@@ -50,7 +55,7 @@ defmodule SuperPi.SessionModes do
             else: {:error, "Mode #{inspect(id)} is not available for this harness."}
 
         mod ->
-          mod.select_mode(agent, id, %{})
+          mod.select_mode(agent, id, %{operator: opts[:operator] == true})
       end
 
     with {:ok, updated} <- result do

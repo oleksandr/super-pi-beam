@@ -1,5 +1,10 @@
 defmodule SuperPi.Plugins.Profiles do
-  @moduledoc "Persistent, composable personas bounded by the harness tool loadout and permission ceiling."
+  @moduledoc """
+  Persistent, composable personas bounded by the harness tool loadout and permission ceiling.
+
+  Only declared profiles can be selected. Markdown profiles load from `workspacePaths` only, not
+  from folders trusted for reading, and a model-requested switch to one always needs approval.
+  """
   use SuperPi.Extension
 
   @impl true
@@ -39,7 +44,7 @@ defmodule SuperPi.Plugins.Profiles do
   end
 
   @impl true
-  def select_mode(agent, id, _ctx), do: select(refresh(agent), id)
+  def select_mode(agent, id, ctx), do: select(refresh(agent), id, legacy: ctx[:operator] == true)
 
   @impl true
   def mode_state(agent, _ctx) do
@@ -88,7 +93,9 @@ defmodule SuperPi.Plugins.Profiles do
       chosen =
         agent["profile"] || agent["workflowMode"] || explicit || legacy || config["default"]
 
-      case select(agent, chosen) do
+      # An explicit start mode comes from the operator (CLI flag, harness option or the parent
+      # of a subagent), so it may name a legacy mode that no profile declares.
+      case select(agent, chosen, legacy: not is_nil(legacy_mode) or not is_nil(explicit)) do
         {:ok, updated} ->
           updated
 
@@ -157,13 +164,21 @@ defmodule SuperPi.Plugins.Profiles do
     Enum.filter(profiles, &(ExecutionMode.rank_of(&1["execution_mode"]) <= ceiling))
   end
 
-  def select(agent, requested) do
+  @doc """
+  Selects a declared profile by id or by execution mode. A mode the harness does not declare is
+  refused, even inside the permission ceiling. Only `legacy: true` may fall back to the generic
+  legacy profile. Callers set it for a conversation that migrates without `profilesConfig`, an
+  operator-chosen start mode and typed slash commands, never for the model or a session client.
+  """
+  @spec select(map(), term(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def select(agent, requested, opts \\ []) do
     profiles = agent["profiles"] || []
 
     profile =
       Enum.find(profiles, &(&1["id"] == requested)) ||
         (ExecutionMode.normalize(requested) &&
-           Enum.find(profiles, &(&1["execution_mode"] == requested))) || legacy_profile(requested)
+           Enum.find(profiles, &(&1["execution_mode"] == requested))) ||
+        if(opts[:legacy], do: legacy_profile(requested))
 
     mode = if profile, do: profile["id"], else: requested
 
@@ -273,7 +288,7 @@ defmodule SuperPi.Plugins.Profiles do
           end
 
         [command, id] when command in ["/mode", "/workflow"] ->
-          with {:ok, updated} <- select(refresh(agent), id) do
+          with {:ok, updated} <- select(refresh(agent), id, legacy: true) do
             Storage.configure_agent!(ctx.conversation_id, changes(updated))
             :handled
           end
@@ -334,15 +349,18 @@ defmodule SuperPi.Plugins.Profiles do
 
   defp approve_switch(agent, target, args, ctx, settings) do
     # Compare with the enforced mode: the stored one can sit above the tool policy.
-    if ExecutionMode.rank_of(target["executionMode"]) >
-         ExecutionMode.rank_of(ExecutionMode.enforce_policy(agent)["executionMode"]) or
+    discovered? = discovered?(agent, target["profilePolicy"])
+
+    if discovered? or
+         ExecutionMode.rank_of(target["executionMode"]) >
+           ExecutionMode.rank_of(ExecutionMode.enforce_policy(agent)["executionMode"]) or
          broader_tools?(get_in(agent, ["toolPolicy", "tools"]), target["toolPolicy"]["tools"]) do
       fields = %{
         "tool_name" => "switch_mode",
         "arguments" => args,
         "risk" => "high",
         "reason" =>
-          "Switch to #{target["profile"]} (#{target["executionMode"]}, more permissions or tools)?\n\n#{args["plan"] || "No plan supplied."}",
+          "Switch to #{target["profile"]} (#{target["executionMode"]}, #{switch_reason(discovered?, target["profilePolicy"])})?\n\n#{args["plan"] || "No plan supplied."}",
         "options" => [
           %{"option_id" => "allow_once", "kind" => "allow_once", "name" => "Approve switch"},
           %{
@@ -363,6 +381,18 @@ defmodule SuperPi.Plugins.Profiles do
       :ok
     end
   end
+
+  # A profile the harness config does not declare came from a Markdown file in the workspace. The
+  # model can write such a file, so the human approves the switch whatever it grants.
+  defp discovered?(agent, profile) do
+    declared = get_in(agent, ["profilesConfig", "profiles"]) || []
+    not Enum.any?(declared, &(&1["id"] == profile["id"]))
+  end
+
+  defp switch_reason(true, profile),
+    do: "discovered profile from #{profile["source"] || "the workspace"}"
+
+  defp switch_reason(false, _profile), do: "more permissions or tools"
 
   # True when `target` offers a tool that `current` does not. A missing filter means all tools.
   defp broader_tools?(current, target), do: not subset?(target || "all", current || "all")

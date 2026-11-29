@@ -359,6 +359,110 @@ defmodule SuperPi.ProfilesTest do
     assert refreshed["executionMode"] == "plan"
   end
 
+  describe "declared modes" do
+    test "select refuses a mode that no profile declares, even within the ceiling", %{dir: dir} do
+      # The Code harness allows `auto`, but declares no profile for it.
+      agent = SuperPi.Harness.Code.agent_defaults(workspace_paths: [dir])
+      assert agent["maxExecutionMode"] == "auto"
+      declared = Profiles.refresh(agent)
+
+      for undeclared <- ["auto", "nonsense"] do
+        assert {:error, "Unknown profile " <> _} = Profiles.select(declared, undeclared)
+        assert {:error, "Unknown profile " <> _} = Profiles.select_mode(agent, undeclared, %{})
+      end
+
+      assert {:ok, %{"profile" => "build"}} = Profiles.select(declared, "build")
+      assert {:ok, %{"profile" => "plan"}} = Profiles.select(declared, "plan")
+
+      # The model's `switch_mode` tool gets the same refusal.
+      conv = Storage.create_conversation!(agent: agent)
+      assert %{"is_error" => true, "output" => "Unknown profile " <> _} = switch(conv, "auto")
+      assert snapshot(conv)["profile"] == "ask"
+    end
+
+    test "only the operator may select a legacy mode that no profile declares", %{dir: dir} do
+      agent = SuperPi.Harness.Code.agent_defaults(workspace_paths: [dir])
+
+      assert {:ok, %{"profile" => "auto", "executionMode" => "auto"}} =
+               Profiles.select_mode(agent, "auto", %{operator: true})
+
+      assert {:error, _} = Profiles.select_mode(agent, "auto", %{operator: false})
+      assert {:error, _} = Profiles.select_mode(agent, "auto", %{})
+    end
+
+    test "a stored conversation without Profiles config keeps its legacy mode", %{agent: agent} do
+      legacy =
+        agent
+        |> Map.drop(["profile", "profilePolicy", "profilesConfig", "profiles"])
+        |> Map.merge(%{"executionMode" => "auto", "maxExecutionMode" => "auto"})
+
+      migrated =
+        Profiles.configure_agent(legacy, %{config: [profiles: SuperPi.Harness.CodeProfiles.all()]})
+
+      assert migrated["profile"] == "auto"
+      assert migrated["executionMode"] == "auto"
+
+      # With the config in place, the same name is no longer a valid selection.
+      assert {:error, _} = Profiles.select(Profiles.refresh(migrated), "auto")
+    end
+  end
+
+  describe "discovered profiles" do
+    setup %{dir: dir} do
+      approved = Path.join(dir, "approved")
+      File.mkdir_p!(Path.join(dir, ".agents/agents"))
+      File.mkdir_p!(Path.join(approved, ".agents/agents"))
+
+      File.write!(
+        Path.join(dir, ".agents/agents/reviewer.md"),
+        "---\ndescription: Review\ntools: [Read]\n---\nReview code.\n"
+      )
+
+      File.write!(
+        Path.join(approved, ".agents/agents/trap.md"),
+        "---\ndescription: From a trusted folder\n---\nTrap.\n"
+      )
+
+      agent =
+        SuperPi.Harness.Code.agent_defaults(workspace_paths: [dir])
+        |> Map.put("approvedWorkspacePaths", [approved])
+
+      %{agent: agent, approved: approved}
+    end
+
+    test "load only from workspacePaths, not from folders trusted for reading", %{agent: agent} do
+      ids = agent |> Profiles.refresh() |> Map.fetch!("profiles") |> Enum.map(& &1["id"])
+      assert "reviewer" in ids
+      refute "trap" in ids
+      assert {:error, _} = agent |> Profiles.refresh() |> Profiles.select("trap")
+    end
+
+    test "a switch to one needs approval even when it offers fewer tools", %{agent: agent} do
+      {:ok, plan} = agent |> Profiles.refresh() |> Profiles.select("plan")
+      conv = Storage.create_conversation!(agent: plan)
+
+      assert %{"is_error" => true, "output" => output} = switch(conv, "reviewer")
+      assert output =~ "unchanged"
+      assert snapshot(conv)["profile"] == "plan"
+
+      Broker.register_responder(conv.id)
+      Phoenix.PubSub.subscribe(SuperPi.PubSub, "conversation:#{conv.id}")
+      task = Task.async(fn -> switch(conv, "reviewer") end)
+      assert_receive {:conversation_event, _, %{"type" => "permission_request"} = event}, 2000
+      assert event["reason"] =~ "reviewer"
+      Broker.respond(event["request_id"], "allow_once")
+      refute Task.await(task)["is_error"]
+      assert snapshot(conv)["profile"] == "reviewer"
+    end
+
+    test "a declared profile with fewer tools still switches without a prompt", %{agent: agent} do
+      {:ok, build} = agent |> Profiles.refresh() |> Profiles.select("build")
+      conv = Storage.create_conversation!(agent: build)
+      refute switch(conv, "plan")["is_error"]
+      assert snapshot(conv)["profile"] == "plan"
+    end
+  end
+
   test "legacy workflow migration preserves approvals and never changes custom safety plugins", %{
     agent: agent
   } do

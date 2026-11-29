@@ -1641,6 +1641,7 @@ defmodule SuperPi.Conversation.Machine do
 
     %{
       conversation_id: data.conversation_id,
+      extensions: data.extensions,
       active_task_id: data.active_task_id,
       workspace_root: ws_root,
       turn_id: data.turn_task_id,

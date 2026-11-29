@@ -8,6 +8,9 @@ defmodule SuperPi.CommandRules do
   end
 
   @namespaces ~w(bash git_inspect)
+
+  # Older than this, a lock directory is a crash leftover, not a save in progress.
+  @lock_ttl_seconds 30
   @git_operations ~w(status log diff)
 
   # Options that write files or run helpers. A bash prefix such as `git diff` must not
@@ -285,13 +288,32 @@ defmodule SuperPi.CommandRules do
         :ok
 
       {:error, :eexist} ->
-        Process.sleep(10)
+        if stale_lock?(path) do
+          # A crash between `mkdir` and `rmdir` leaves the directory behind. The attempt
+          # counter still bounds the loop if `rmdir` fails.
+          File.rmdir(path)
+        else
+          Process.sleep(10)
+        end
+
         acquire_lock(path, attempts - 1)
 
       {:error, reason} ->
         {:error, "Cannot lock command rules: #{inspect(reason)}"}
     end
   end
+
+  # A save holds the lock for milliseconds. Two breakers can both see the same stale lock, a
+  # narrow race that only follows a crash.
+  defp stale_lock?(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %{mtime: mtime}} -> now_posix() - mtime > @lock_ttl_seconds
+      {:error, _} -> false
+    end
+  end
+
+  # The one wall-clock read here. Lock mtime is wall time, so a seam clock would not help.
+  defp now_posix, do: System.os_time(:second)
 
   defp read(file) do
     case File.read(file) do
