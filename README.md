@@ -1130,6 +1130,56 @@ To add a new domain persona (for example a security auditor, a documentation bot
 2. Register it: `config :super_pi, extra_harnesses: [MyApp.Harness.Auditor]`.
 3. The persona is immediately available in OpenCode, the HTTP Gateway, the JSON-RPC server, ACP, AG-UI and the CLI (`--harness <id>`), with no change to the core engine.
 
+### Testing your harness
+
+`SuperPi.Testing.HarnessCase` tests a harness in a few lines. The test kit lives in `lib/super_pi/testing/`: `HarnessCase`, `ScriptedLLM`, `FakeLLM`, `Clock`, `Id`, `Events`, `Spans`, `Wait`, `CommandRunner`, `Membership`, `RuntimeOverrides`, `LedgerTool` and `Sandbox`.
+
+```elixir
+defmodule MyApp.Harness.TriageTest do
+  use SuperPi.Testing.HarnessCase, harness: MyApp.Harness.Triage
+
+  test "triage adds a todo and asks nobody" do
+    script_llm([tool_call("todo", %{"action" => "add", "text" => "x"}), text("done")])
+    {:ok, turn} = submit("triage #12")
+    assert_tool_called(turn, "todo", %{"text" => "x"})
+    refute_permission_prompt(turn)
+    assert_transcript_wellformed(turn)
+  end
+end
+```
+
+Each test gets a database sandbox, a conversation in an empty temporary workspace, a running machine, a scripted model, a fake command runner (no test runs `git` or a shell), a virtual clock and seeded ids. Nobody answers a permission question, so a call that needs approval is blocked.
+
+| Function | Purpose |
+| --- | --- |
+| `script_llm/1`, `text/1`, `tool_call/2` | Queue the model replies. A reply is a text, a tool call, or a list of both. |
+| `submit/2`, `submit_async/2`, `await_turn/1` | Run a turn and get its events. |
+| `assert_tool_called/3`, `refute_tool_called/2`, `tool_result/2` | Check the tools of a turn. |
+| `assert_denied/3`, `refute_permission_prompt/1` | Check blocked calls and prompts. |
+| `assert_mode/1`, `assert_transcript_wellformed/1` | Check the execution mode and the stored transcript. |
+| `advance_clock/1`, `kill_machine/0`, `restart_machine/0` | Move virtual time, and crash and recover the machine. |
+| `events/0`, `commands/0`, `llm_requests/0`, `workspace/0`, `agent/0` | Read the session. |
+
+Options of `use`: `:mode`, `:agent` (a map, or a function that changes the `pi.agent` map), `:workspace_paths`, `:commands` (rules for the fake runner), `:tool_executor`, `:seed` and `:utc`. A test that needs the provider and the wire format uses `SuperPi.Testing.FakeLLM` instead of `script_llm/1`.
+
+**Use the kit in a host app.** The kit compiles only when `Mix.env() == :test` in Super-Pi-BEAM itself, or when the host sets `config :super_pi, :testing, true`. A dependency compiles in `:prod` by default, so a host app sets the flag for its test environment:
+
+```elixir
+# config/config.exs
+if config_env() == :test, do: config(:super_pi, :testing, true)
+
+# config/test.exs
+config :super_pi, SuperPi.Repo.SQLite, pool: Ecto.Adapters.SQL.Sandbox
+config :super_pi, Oban, testing: :manual
+config :super_pi, :allow_runtime_overrides, true
+config :super_pi, :clock, SuperPi.Testing.Clock
+config :super_pi, :id_generator, SuperPi.Testing.Id
+```
+
+Then add `Ecto.Adapters.SQL.Sandbox.mode(SuperPi.Repo.active_repo(), :manual)` to `test/test_helper.exs`. Run `mix deps.compile super_pi --force` once after you set the flag. A release never contains the kit unless the flag is set for it. A test that uses the kit must not be `async: true`, because the fakes and the sandbox are global.
+
+The built-in harnesses use the same kit: see `test/super_pi/harness/*_test.exs`. `test/fixtures/sample_harness/` holds a sample harness and its 10-line test.
+
 > [!NOTE]
 > Client user interfaces (such as web UIs, IDE plugins, or previous Go Bubble Tea experiments) connect decoupled over HTTP Gateway, MCP, or JSON-RPC 2.0. The repository remains pure BEAM.
 

@@ -12,8 +12,10 @@ defmodule SuperPi.SleepAuditTest do
   @sleep ~r/\b(?:Process|:timer)\.sleep\(/
 
   @allowed %{
-    "test/support/wait.ex" =>
+    "lib/super_pi/testing/wait.ex" =>
       "The polling primitive: it pauses between two polls of a condition. Every other helper builds on it.",
+    "lib/super_pi/testing/clock.ex" =>
+      "The process that owns the ETS table blocks for good so the table lives. It is not a wait.",
     "test/support/fake_http_mcp_server.ex" =>
       "A pause between two chunks of one SSE event, so that the client sees them in separate TCP packets. No event marks that.",
     "test/super_pi/mcp/http_plug_test.exs" =>
@@ -23,7 +25,8 @@ defmodule SuperPi.SleepAuditTest do
   defp test_files do
     root = File.cwd!()
 
-    ["test/**/*.ex", "test/**/*.exs"]
+    # The test kit lives in lib/super_pi/testing, so it is a test file for this audit.
+    ["test/**/*.ex", "test/**/*.exs", "lib/super_pi/testing/**/*.ex"]
     |> Enum.flat_map(&Path.wildcard(Path.join(root, &1)))
     |> Enum.map(&Path.relative_to(&1, root))
     |> Enum.reject(&(&1 == "test/super_pi/sleep_audit_test.exs"))

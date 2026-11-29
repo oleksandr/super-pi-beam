@@ -10,6 +10,11 @@ defmodule SuperPi.MixProject do
       version: @version,
       elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
+      # The test kit (lib/super_pi/testing) calls ExUnit, which is not an application of this
+      # project and is not in a release.
+      elixirc_options: [
+        no_warn_undefined: [ExUnit.Assertions, ExUnit.Callbacks, ExUnit.AssertionError]
+      ],
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       test_coverage: [summary: [threshold: 82]],
@@ -37,7 +42,8 @@ defmodule SuperPi.MixProject do
     ]
   end
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  # `test/fixtures/sample_harness` holds a harness that `HarnessCase` tests as a host app would.
+  defp elixirc_paths(:test), do: ["lib", "test/support", "test/fixtures/sample_harness"]
   defp elixirc_paths(_), do: ["lib"]
 
   defp deps do
@@ -135,6 +141,8 @@ defmodule SuperPi.MixProject do
   defp dialyzer do
     [
       plt_core_path: "priv/plts",
+      # The test kit calls ExUnit.
+      plt_add_apps: [:ex_unit],
       plt_file: {:no_warn, "priv/plts/dialyzer.plt"}
     ]
   end
