@@ -7,6 +7,9 @@ defmodule SuperPi.SubagentTest do
   """
   use SuperPi.DataCase, async: false
 
+  # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
+  @moduletag :invariants
+
   import Ecto.Query
   import SuperPi.Testing.Wait, only: [eventually: 1]
 

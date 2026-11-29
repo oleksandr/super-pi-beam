@@ -193,6 +193,13 @@ case System.get_env("SUPER_PI_AUTO_MIGRATE") do
   _ -> :ok
 end
 
+# The scheduled check of the durable invariants (`SuperPi.Workers.InvariantWorker`). Off by default.
+case System.get_env("SUPER_PI_INVARIANT_CHECK") do
+  value when value in ["1", "true"] -> config :super_pi, invariant_check: true
+  value when value in ["0", "false"] -> config :super_pi, invariant_check: false
+  _ -> :ok
+end
+
 # --- Cluster ---------------------------------------------------------------------------------
 #
 # A distributed BEAM cluster needs PostgreSQL (SQLite is single-node) and a node name and cookie

@@ -10,7 +10,7 @@ config :super_pi, SuperPi.Repo.SQLite,
   priv: "priv/repo",
   database: Path.expand("../priv/super_pi_#{config_env()}.db", __DIR__),
   # At least the sum of the Oban queue limits below, so a busy queue never starves the others.
-  pool_size: 13,
+  pool_size: 14,
   default_transaction_mode: :immediate,
   journal_mode: :wal,
   cache_size: -64000,
@@ -19,6 +19,10 @@ config :super_pi, SuperPi.Repo.SQLite,
   busy_timeout: 30000
 
 config :super_pi, SuperPi.Repo.Postgres, priv: "priv/repo"
+
+# The scheduled check of the durable invariants. `true` adds a cron entry that runs
+# `SuperPi.Workers.InvariantWorker` every 10 minutes.
+config :super_pi, invariant_check: false
 
 config :super_pi, Oban,
   engine: Oban.Engines.Lite,
@@ -29,7 +33,8 @@ config :super_pi, Oban,
     verification: 2,
     subagents: 3,
     schedule_tick: 1,
-    schedule_runs: 2
+    schedule_runs: 2,
+    invariants: 1
   ],
   plugins: [
     {Oban.Plugins.Pruner, max_age: 86_400},

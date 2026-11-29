@@ -106,7 +106,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     def start_session!(opts, context) do
       harness = Keyword.fetch!(opts, :harness)
 
-      Sandbox.checkout!()
+      Sandbox.checkout!(invariants: SuperPi.Testing.Invariants.enabled?(context))
       Id.install(Keyword.get(opts, :seed, 0), global: true)
 
       {:ok, _clock} =

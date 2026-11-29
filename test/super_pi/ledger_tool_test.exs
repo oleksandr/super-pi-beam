@@ -4,6 +4,9 @@ defmodule SuperPi.Testing.LedgerToolTest do
   """
   use SuperPi.DataCase, async: false
 
+  # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
+  @moduletag :invariants
+
   import SuperPi.Testing.LedgerAssertions
   import SuperPi.Testing.Wait, only: [await_down: 1, await_state: 2, eventually: 2]
 

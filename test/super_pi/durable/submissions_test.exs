@@ -1,6 +1,9 @@
 defmodule SuperPi.Durable.SubmissionsTest do
   use SuperPi.DataCase, async: false
 
+  # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
+  @moduletag :invariants
+
   import Ecto.Query
 
   alias SuperPi.Durable.{Lease, Storage, Submissions, TaskEngine}

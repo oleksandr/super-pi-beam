@@ -1,5 +1,8 @@
 defmodule SuperPi.Durable.TaskEngineTest do
   use SuperPi.DataCase, async: false
+
+  # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
+  @moduletag :invariants
   use ExUnitProperties
 
   alias SuperPi.Durable.{Storage, TaskEngine}

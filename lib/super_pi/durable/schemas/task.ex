@@ -66,8 +66,13 @@ defmodule SuperPi.Durable.Schemas.Task do
   end
 
   @terminal_statuses ~w(completed failed aborted cancelled orphaned)
+  @unleased %{lease: nil, lease_expires_ms: nil}
 
   def terminal?(%__MODULE__{status: status}), do: status in @terminal_statuses
+
+  @doc "The statuses that no transition leaves."
+  @spec terminal_statuses() :: [String.t()]
+  def terminal_statuses, do: @terminal_statuses
 
   def changeset(task, attrs) do
     task
@@ -98,7 +103,11 @@ defmodule SuperPi.Durable.Schemas.Task do
     |> validate_required([:conversation_id, :kind, :status, :phase, :created_seq, :updated_seq])
   end
 
-  def transition_changeset(task, _from, _to, params) do
+  # A settled task has no owner any more. Clearing the lease with the status keeps a finished
+  # task from looking held until the lease runs out (`SuperPi.Durable.Invariants`). A machine
+  # that still holds the old token is fenced at its next write to the task.
+  def transition_changeset(task, _from, to, params) do
+    params = if to in @terminal_statuses, do: Map.merge(params, @unleased), else: params
     changeset(task, params)
   end
 end

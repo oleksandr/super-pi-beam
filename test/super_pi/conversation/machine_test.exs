@@ -1,5 +1,8 @@
 defmodule SuperPi.Conversation.MachineTest do
   use SuperPi.DataCase, async: false
+
+  # The durable invariants hold when each test ends (`SuperPi.Testing.Invariants`).
+  @moduletag :invariants
   use ExUnitProperties
 
   import Ecto.Query

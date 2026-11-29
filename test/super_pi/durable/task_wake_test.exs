@@ -102,6 +102,8 @@ defmodule SuperPi.Durable.TaskWakeTest do
       assert TaskEngine.next_waiting_generation(conv.id).id == parent.id
     end
 
+    # Both tests set a child status by hand, which leaves the lease of the child in place.
+    @tag invariants: false
     test "makes it pending when its children ended while no machine ran" do
       %{conv: conv, parent: parent, children: children} = setup_family()
       Enum.each(children, &Repo.update!(Ecto.Changeset.change(&1, status: "completed")))
@@ -112,6 +114,7 @@ defmodule SuperPi.Durable.TaskWakeTest do
       assert TaskEngine.next_pending_generation(conv.id).phase == "awaiting_children"
     end
 
+    @tag invariants: false
     test "makes a fail_fast parent pending when one child failed" do
       %{conv: conv, parent: parent, children: [a, _]} = setup_family("fail_fast")
       Repo.update!(Ecto.Changeset.change(a, status: "failed"))

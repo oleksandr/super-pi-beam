@@ -1000,6 +1000,14 @@ Task lease (all backends, set in `config :super_pi`):
 |---|---|
 | `:task_lease_ms` | Length of a task lease in milliseconds (default `30_000`). The owner heartbeats every third of it. A longer lease delays the takeover from a hung but visible owner. A shorter one risks a takeover while a machine is blocked in a slow hook (the machine heartbeats from its own process). |
 
+Durable invariant check (all backends, set in `config :super_pi` or by environment variable):
+
+| Key | Meaning |
+|---|---|
+| `:invariant_check` (`SUPER_PI_INVARIANT_CHECK=true`) | Off by default. When on, an Oban cron entry runs `SuperPi.Workers.InvariantWorker` every 10 minutes (one job for the whole cluster, queue `invariants`). The job runs `SuperPi.Durable.Invariants.check/1`. It repairs nothing. |
+
+The check finds a tool call without exactly one result, a finished task that still holds a lease, a repeated or impossible `seq`, an entry, task or submission without a conversation, broken task or fork links, and an accepted submission without a task. Each violation emits the telemetry event `[:super_pi, :invariants, :violation]` with the metadata `:kind`, `:conversation_id`, `:task_id` and `:message`, and a run with violations writes one log warning. The kinds and the cost are in the moduledoc of `SuperPi.Durable.Invariants`. In tests, tag a test or module with `:invariants` (`SuperPi.DataCase`, `SuperPi.Testing.HarnessCase`) to run `SuperPi.Testing.Invariants.assert_invariants!/0` when it ends, or call it in the test.
+
 What the cluster guarantees:
 
 - **One machine per conversation.** The machine is registered in `Horde.Registry`, so a request on any node reaches it. `GET /cluster` and `SuperPi.Cluster.status/0` show members and machines per node.
@@ -1152,7 +1160,7 @@ To add a new domain persona (for example a security auditor, a documentation bot
 
 ### Testing your harness
 
-`SuperPi.Testing.HarnessCase` tests a harness in a few lines. The test kit lives in `lib/super_pi/testing/`: `HarnessCase`, `ScriptedLLM`, `FakeLLM`, `Clock`, `Id`, `Events`, `Spans`, `Wait`, `CommandRunner`, `Membership`, `RuntimeOverrides`, `LedgerTool` and `Sandbox`.
+`SuperPi.Testing.HarnessCase` tests a harness in a few lines. The test kit lives in `lib/super_pi/testing/`: `HarnessCase`, `ScriptedLLM`, `FakeLLM`, `Clock`, `Id`, `Events`, `Spans`, `Wait`, `CommandRunner`, `Membership`, `RuntimeOverrides`, `LedgerTool`, `Invariants` and `Sandbox`.
 
 ```elixir
 defmodule MyApp.Harness.TriageTest do

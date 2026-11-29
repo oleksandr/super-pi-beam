@@ -47,11 +47,41 @@ defmodule SuperPi.Application do
           {TelemetryMetricsPrometheus.Core,
            name: SuperPi.Telemetry.reporter_name(), metrics: SuperPi.Telemetry.metrics()},
           SuperPi.Durable.DeferredFlusher,
-          {Oban, Application.fetch_env!(:super_pi, Oban)}
+          {Oban, oban_config()}
         ] ++ gateway_children ++ [machine_tree()]
 
     opts = [strategy: :rest_for_one, name: SuperPi.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  @doc false
+  # The Oban config. With `config :super_pi, :invariant_check, true` the cron plugin also
+  # runs `SuperPi.Workers.InvariantWorker` (off by default).
+  @spec oban_config() :: keyword()
+  def oban_config do
+    config = Application.fetch_env!(:super_pi, Oban)
+
+    if Application.get_env(:super_pi, :invariant_check, false) do
+      entry = {SuperPi.Workers.InvariantWorker.cron(), SuperPi.Workers.InvariantWorker}
+      plugins = config |> Keyword.get(:plugins) |> List.wrap()
+
+      plugins =
+        if Enum.any?(plugins, &match?({Oban.Plugins.Cron, _}, &1)) do
+          Enum.map(plugins, fn
+            {Oban.Plugins.Cron, opts} ->
+              {Oban.Plugins.Cron, Keyword.update(opts, :crontab, [entry], &(&1 ++ [entry]))}
+
+            other ->
+              other
+          end)
+        else
+          plugins ++ [{Oban.Plugins.Cron, crontab: [entry]}]
+        end
+
+      Keyword.put(config, :plugins, plugins)
+    else
+      config
+    end
   end
 
   # The machines have their own subtree, last in the `:rest_for_one` chain. Nothing is started after

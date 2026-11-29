@@ -22,7 +22,9 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     Starts the sandbox owner for the calling test and registers the cleanup.
 
     Options: `:shared` (default `true`) lets processes outside the test, such as machines, use the
-    connection. Call it from `setup` or from the test.
+    connection. `:invariants` (default `false`, needs `:shared`) runs
+    `SuperPi.Testing.Invariants.assert_invariants!/0` when the test ends, after the machines
+    stopped. A violation fails the test. Call it from `setup` or from the test.
     """
     @spec checkout!(keyword()) :: :ok
     def checkout!(opts \\ []) do
@@ -37,10 +39,17 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
       if repo == SuperPi.Repo.SQLite,
         do: Ecto.Adapters.SQL.query!(repo, "PRAGMA foreign_keys = ON")
 
+      check? = Keyword.get(opts, :invariants, false) and Keyword.get(opts, :shared, true)
+
       ExUnit.Callbacks.on_exit(fn ->
         await_quiet()
         stop_leaked_machines()
-        Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+
+        try do
+          if check?, do: check_invariants()
+        after
+          Ecto.Adapters.SQL.Sandbox.stop_owner(owner)
+        end
       end)
 
       :ets.delete_all_objects(:super_pi_doc_cache)
@@ -76,6 +85,17 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
           Process.exit(pid, :kill)
         end
       end)
+    end
+
+    # A process that dies in the middle of a query ends the sandbox connection of the whole test
+    # (the ownership proxy stops with its client). A test that kills a machine can end that way.
+    # No connection is left to read, so the check is skipped.
+    defp check_invariants do
+      SuperPi.Testing.Invariants.assert_invariants!()
+    rescue
+      DBConnection.OwnershipError -> :skipped
+    catch
+      :exit, _reason -> :skipped
     end
 
     defp all_idle? do

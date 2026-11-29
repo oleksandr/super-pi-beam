@@ -270,6 +270,8 @@ defmodule SuperPi.ReviewFixesTest do
       assert [%{status: "cancelled"}] = generation_tasks(conv.id)
     end
 
+    # The test stores the broken history on purpose.
+    @tag invariants: false
     test "a history stored in the old, broken order is repaired when the context is derived" do
       conv = Storage.create_conversation!()
       append = &Storage.append_entry!(conv.id, "pi.message", &1)

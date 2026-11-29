@@ -163,6 +163,9 @@ defmodule SuperPi.Durable.DurableMoreDefectsTest do
   end
 
   describe "schema constraints (migration, doc.ex:73-90)" do
+    # These tests insert rows with seqs that the counter never issued.
+    @describetag invariants: false
+
     defp new_doc!(attrs \\ %{}) do
       %Document{}
       |> Document.changeset(
@@ -264,6 +267,7 @@ defmodule SuperPi.Durable.DurableMoreDefectsTest do
   end
 
   describe "doc.ex" do
+    @tag invariants: false
     test "apply_ops does not silently swallow a corrupt patch (:245-251)" do
       conv = Storage.create_conversation!()
       opts = [history_policy: "rewindable", checkpoint_every: 100]
