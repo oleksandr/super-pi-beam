@@ -30,6 +30,7 @@ defmodule SuperPi.RPC.Server do
   @max_in_flight_batches 2
   @max_coalesced_queue 1_000
 
+  @enforce_keys [:listen_socket, :client_supervisor]
   defstruct [
     :listen_socket,
     :port,
@@ -193,6 +194,7 @@ defmodule SuperPi.RPC.Server do
 
   @impl true
   def init(opts) do
+    opts = Keyword.validate!(opts, [:port, :socket_path])
     base = [:binary, packet: :line, active: false, buffer: 1_000_000, packet_size: 1_000_000]
 
     {listen_socket, actual_port, socket_path} =
@@ -530,6 +532,7 @@ defmodule SuperPi.RPC.Server do
   does this with `SUPER_PI_LOG_STDERR=1`).
   """
   def run_stdio(opts \\ []) do
+    opts = Keyword.validate!(opts, [:read_line])
     parent = self()
     # Raw bytes by default, so UTF-8 JSON passes through unchanged. A test can inject a reader.
     read_line = Keyword.get(opts, :read_line, fn -> IO.binread(:stdio, :line) end)

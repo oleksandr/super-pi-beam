@@ -571,4 +571,125 @@ defmodule SuperPi.AI.StreamNormalizerTest do
       assert %{"a" => "hello" <> _} = StreamNormalizer.parse_partial_json(~S({"a":"hello \u00))
     end
   end
+
+  describe "Property-Based Tests: StreamNormalizer Invariants" do
+    property "arbitrary sequences of text deltas preserve exact concatenated text across all providers" do
+      check all(
+              provider <- member_of([:anthropic, :openai, :google]),
+              deltas <-
+                list_of(string(:printable, min_length: 1, max_length: 25),
+                  min_length: 1,
+                  max_length: 20
+                ),
+              max_runs: 60
+            ) do
+        stream = build_text_stream(provider, deltas)
+        events = run(provider, [stream])
+
+        emitted_text =
+          events
+          |> Enum.flat_map(fn
+            {:text_delta, %{delta: d}} -> [d]
+            _ -> []
+          end)
+          |> Enum.join("")
+
+        expected_text = Enum.join(deltas, "")
+        assert emitted_text == expected_text
+
+        done_payload = done(events)
+        assert done_payload != nil
+
+        done_text =
+          done_payload.content
+          |> Enum.flat_map(fn
+            %{"type" => "text", "text" => t} -> [t]
+            _ -> []
+          end)
+          |> Enum.join("")
+
+        assert done_text == expected_text
+      end
+    end
+
+    property "arbitrary chunk boundaries produce identical normalized events across all providers" do
+      check all(
+              provider <- member_of([:anthropic, :openai, :google]),
+              deltas <-
+                list_of(string(:alphanumeric, min_length: 1, max_length: 20),
+                  min_length: 1,
+                  max_length: 12
+                ),
+              chunk_sizes <- list_of(integer(1..29), min_length: 3, max_length: 30),
+              max_runs: 60
+            ) do
+        stream = build_text_stream(provider, deltas)
+        ref_events = run(provider, [stream])
+        chunked_events = run(provider, split_binary_by_sizes(stream, chunk_sizes))
+
+        assert chunked_events == ref_events
+      end
+    end
+
+    property "terminal :done events are never duplicated even with repeated terminal markers" do
+      check all(
+              provider <- member_of([:anthropic, :openai, :google]),
+              deltas <-
+                list_of(string(:alphanumeric, min_length: 1, max_length: 15),
+                  min_length: 1,
+                  max_length: 8
+                ),
+              extra_terminals <- integer(1..5),
+              max_runs: 50
+            ) do
+        base_stream = build_text_stream(provider, deltas)
+        repeated_terminals = String.duplicate(terminal_frame(provider), extra_terminals)
+        events = run(provider, [base_stream, repeated_terminals, "data: [DONE]\n\n"])
+
+        done_events = Enum.filter(events, &match?({:done, _}, &1))
+        assert length(done_events) == 1
+      end
+    end
+  end
+
+  defp build_text_stream(:anthropic, deltas) do
+    start =
+      sse(%{
+        "type" => "content_block_start",
+        "index" => 0,
+        "content_block" => %{"type" => "text", "text" => ""}
+      })
+
+    delta_frames =
+      Enum.map(deltas, fn d ->
+        sse(%{
+          "type" => "content_block_delta",
+          "index" => 0,
+          "delta" => %{"type" => "text_delta", "text" => d}
+        })
+      end)
+
+    Enum.join([start | delta_frames] ++ [terminal_frame(:anthropic)], "")
+  end
+
+  defp build_text_stream(:openai, deltas) do
+    delta_frames =
+      Enum.map(deltas, fn d ->
+        sse(%{"choices" => [%{"index" => 0, "delta" => %{"content" => d}}]})
+      end)
+
+    Enum.join(delta_frames ++ [terminal_frame(:openai)], "")
+  end
+
+  defp build_text_stream(:google, deltas) do
+    delta_frames = Enum.map(deltas, fn d -> gemini([%{"text" => d}]) end)
+    Enum.join(delta_frames ++ [terminal_frame(:google)], "")
+  end
+
+  defp terminal_frame(:anthropic), do: sse(%{"type" => "message_stop"})
+  defp terminal_frame(:openai), do: "data: [DONE]\n\n"
+
+  defp terminal_frame(:google),
+    do:
+      gemini([], %{"candidates" => [%{"content" => %{"parts" => []}, "finishReason" => "STOP"}]})
 end

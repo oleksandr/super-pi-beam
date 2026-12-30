@@ -54,6 +54,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   alias SuperPi.Durable.Doc
   alias SuperPi.Event
 
+  @enforce_keys [:projection, :sent]
   defstruct thread_id: nil,
             run_id: nil,
             messages_fun: nil,

@@ -19,6 +19,7 @@ defmodule SuperPi.Event.Buffer do
   @coalescible ~w(text_delta thinking_delta)
   @deltas ~w(text_delta thinking_delta toolcall_delta)
 
+  @enforce_keys [:queue, :max]
   defstruct queue: nil, size: 0, max: 1_000, dropped: 0
 
   @type item :: {non_neg_integer(), map()}

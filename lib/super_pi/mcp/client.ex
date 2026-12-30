@@ -20,6 +20,7 @@ defmodule SuperPi.MCP.Client do
   alias SuperPi.Clock
   alias SuperPi.MCP.Transport.{Stdio, StreamableHTTP}
 
+  @enforce_keys [:name, :transport, :tstate]
   defstruct [
     :name,
     :transport,

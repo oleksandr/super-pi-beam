@@ -44,6 +44,7 @@ defmodule SuperPi.ACP.Server do
   """
 
   use GenServer
+  require Logger
 
   alias SuperPi.ACP.Session
   alias SuperPi.Auth
@@ -58,6 +59,7 @@ defmodule SuperPi.ACP.Server do
   @prompt_timeout_ms 600_000
   @fs_timeout_ms 10_000
 
+  @enforce_keys [:send]
   defstruct send: nil,
             client_caps: %{},
             initialized?: false,
@@ -73,6 +75,7 @@ defmodule SuperPi.ACP.Server do
 
   @doc "Starts the server on standard input and output and returns when the input ends."
   def run_stdio(opts \\ []) do
+    opts = Keyword.validate!(opts, [:send])
     :ok = :io.setopts(:standard_io, encoding: :unicode)
     {:ok, pid} = start_link(Keyword.put_new(opts, :send, fn line -> IO.puts(:stdio, line) end))
     ref = Process.monitor(pid)
@@ -97,6 +100,7 @@ defmodule SuperPi.ACP.Server do
   @spec read_text_file(pid(), integer(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
   def read_text_file(server, conversation_id, path, opts \\ []) do
+    opts = Keyword.validate!(opts, [:line, :limit])
     GenServer.call(server, {:fs_read, conversation_id, path, opts}, @fs_timeout_ms + 1_000)
   catch
     :exit, reason -> {:error, reason}
@@ -106,6 +110,8 @@ defmodule SuperPi.ACP.Server do
 
   @impl true
   def init(opts) do
+    opts = Keyword.validate!(opts, [:send])
+
     send_fun =
       Keyword.get(opts, :send) || raise ArgumentError, "ACP.Server needs a :send function"
 
@@ -179,7 +185,10 @@ defmodule SuperPi.ACP.Server do
     end
   end
 
-  def handle_info(_other, st), do: {:noreply, st}
+  def handle_info(other, st) do
+    Logger.debug("[ACP] ignoring unexpected message: #{inspect(other)}")
+    {:noreply, st}
+  end
 
   @impl true
   def handle_call({:fs_read, conversation_id, path, opts}, from, st) do

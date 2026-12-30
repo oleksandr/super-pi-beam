@@ -56,6 +56,7 @@ defmodule SuperPi.Event do
 
   alias SuperPi.Clock
 
+  @enforce_keys [:type, :timestamp_ms]
   defstruct [:type, :conversation_id, :turn_id, :timestamp_ms, data: %{}, v: 1]
 
   @type t :: %__MODULE__{
