@@ -47,6 +47,7 @@ defmodule SuperPi.Conversation.Machine do
   alias SuperPi.Event
   alias SuperPi.Extension
 
+  @enforce_keys [:conversation_id]
   defstruct [
     :conversation_id,
     :active_task_id,
@@ -547,34 +548,8 @@ defmodule SuperPi.Conversation.Machine do
   def handle_event(:cast, :cancel, _state, %__MODULE__{} = data) do
     shutdown_task(data.active_llm_task)
     data = clear_llm_call(data)
-
-    # Killing a hook task ends the OS processes of its commands. A `before_tool` hook has no result
-    # for its call yet, like a running tool.
-    hook_call =
-      case data.active_hook do
-        %{task: task, next: next} ->
-          shutdown_task(task)
-
-          case next do
-            {:before_tool, tc, _ctx} -> [tc]
-            _ -> []
-          end
-
-        nil ->
-          []
-      end
-
-    # Killing the tool task ends its sandbox task and the OS processes under it.
-    running_call =
-      case data.active_tool do
-        %{task: task, call: call} ->
-          shutdown_task(task)
-          publish_cancelled_tool(data, call)
-          [call]
-
-        nil ->
-          []
-      end ++ hook_call
+    hook_call = cancel_active_hook(data.active_hook)
+    running_call = cancel_active_tool(data) ++ hook_call
 
     record_skipped_results(
       data.conversation_id,
@@ -583,21 +558,7 @@ defmodule SuperPi.Conversation.Machine do
     )
 
     data = flush_steer_messages(data)
-
-    if data.active_task_id do
-      # The children of a parked turn: `cancel_task/2` aborts their tasks (the subtree), then their
-      # machines stop. A child machine that kept running would go on spending tokens for nobody.
-      children =
-        data.active_task_id
-        |> TaskEngine.live_children()
-        |> Enum.filter(&(&1.kind == "pi.subagent"))
-
-      data.active_task_id
-      |> TaskEngine.cancel_task(%{"reason" => "cancelled"})
-      |> check_task(data.active_task_id, "cancel")
-
-      stop_subagents(children)
-    end
+    cancel_active_task(data.active_task_id)
 
     replies = if data.reply_from, do: [{:reply, data.reply_from, {:error, :cancelled}}], else: []
 
@@ -825,112 +786,7 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{active_llm_task: %Task{ref: ref}} = data
       ) do
     Process.demonitor(ref, [:flush])
-    next_data = clear_llm_call(data)
-    ctx = hook_ctx(next_data)
-
-    case task_res do
-      {:ok, assistant_msg} ->
-        usage = Map.get(assistant_msg, "usage") || %{}
-
-        with {:ok, totals} <- record_usage!(next_data.conversation_id, usage) do
-          Event.publish(
-            Event.usage_updated(next_data.conversation_id, next_data.turn_task_id, totals)
-          )
-        end
-
-        # `after_response` runs before tool dispatch: what it returns is stored and dispatched.
-        {:keep_state,
-         start_hook(next_data, {:after_response, usage}, fn ->
-           Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx)
-         end)}
-
-      {:retry_after, delay_ms} ->
-        if next_data.retry_count < SuperPi.AI.Retry.max_retries() do
-          retries = next_data.retry_count + 1
-
-          # Watchers may already hold text deltas of this attempt. The next attempt streams its own.
-          Event.publish(
-            Event.stream_reset(next_data.conversation_id, next_data.turn_task_id, delay_ms)
-          )
-
-          Event.publish(
-            Event.notice(
-              next_data.conversation_id,
-              next_data.turn_task_id,
-              "warning",
-              "The model provider failed or is busy, retrying in #{delay_ms} ms " <>
-                "(retry #{retries} of #{SuperPi.AI.Retry.max_retries()})"
-            )
-          )
-
-          wake_at = DateTime.add(Clock.utc_now(), delay_ms, :millisecond)
-
-          if next_data.active_task_id do
-            next_data.active_task_id
-            |> TaskEngine.sleep_until(wake_at, %{"phase" => "backoff", "llm_retries" => retries})
-            |> check_task(next_data.active_task_id, "sleep")
-          end
-
-          {:next_state, :sleeping_backoff, %__MODULE__{next_data | retry_count: retries},
-           [{:state_timeout, delay_ms, :wake_from_backoff}]}
-        else
-          if next_data.active_task_id do
-            TaskEngine.fail_task(next_data.active_task_id, %{
-              "error" =>
-                "Model provider retry cap exceeded (#{SuperPi.AI.Retry.max_retries()} retries)"
-            })
-          end
-
-          next_data = flush_steer_messages(next_data)
-
-          actions =
-            if next_data.reply_from do
-              [{:reply, next_data.reply_from, {:error, :llm_retries_exhausted}}]
-            else
-              []
-            end
-
-          {:next_state, :idle,
-           %__MODULE__{
-             next_data
-             | reply_from: nil,
-               active_task_id: nil,
-               retry_count: 0,
-               turn_status: {:error, :llm_retries_exhausted}
-           }, actions}
-        end
-
-      {:error, reason} ->
-        err_msg =
-          case reason do
-            {:raised, %{message: msg}} -> msg
-            {:raised, e} when is_exception(e) -> Exception.message(e)
-            {:llm_deadline, ms} -> "The model call ran longer than its deadline of #{ms} ms"
-            other -> SuperPi.AI.Provider.format_error(other)
-          end
-
-        if next_data.active_task_id do
-          TaskEngine.fail_task(next_data.active_task_id, %{"error" => err_msg})
-        end
-
-        next_data = flush_steer_messages(next_data)
-
-        actions =
-          if next_data.reply_from do
-            [{:reply, next_data.reply_from, {:error, err_msg}}]
-          else
-            []
-          end
-
-        {:next_state, :idle,
-         %__MODULE__{
-           next_data
-           | reply_from: nil,
-             active_task_id: nil,
-             retry_count: 0,
-             turn_status: {:error, err_msg}
-         }, actions}
-    end
+    handle_llm_result(clear_llm_call(data), task_res)
   end
 
   def handle_event(
@@ -1151,6 +1007,142 @@ defmodule SuperPi.Conversation.Machine do
   end
 
   # --- Helpers ---
+
+  # Killing a hook task ends the OS processes of its commands. A `before_tool` hook has no result
+  # for its call yet, like a running tool.
+  defp cancel_active_hook(nil), do: []
+
+  defp cancel_active_hook(%{task: task, next: {:before_tool, tc, _ctx}}) do
+    shutdown_task(task)
+    [tc]
+  end
+
+  defp cancel_active_hook(%{task: task}) do
+    shutdown_task(task)
+    []
+  end
+
+  # Killing the tool task ends its sandbox task and the OS processes under it.
+  defp cancel_active_tool(%__MODULE__{active_tool: nil}), do: []
+
+  defp cancel_active_tool(%__MODULE__{active_tool: %{task: task, call: call}} = data) do
+    shutdown_task(task)
+    publish_cancelled_tool(data, call)
+    [call]
+  end
+
+  # The children of a parked turn: `cancel_task/2` aborts their tasks (the subtree), then their
+  # machines stop. A child machine that kept running would go on spending tokens for nobody.
+  defp cancel_active_task(nil), do: :ok
+
+  defp cancel_active_task(task_id) do
+    children =
+      task_id
+      |> TaskEngine.live_children()
+      |> Enum.filter(&(&1.kind == "pi.subagent"))
+
+    task_id
+    |> TaskEngine.cancel_task(%{"reason" => "cancelled"})
+    |> check_task(task_id, "cancel")
+
+    stop_subagents(children)
+  end
+
+  defp handle_llm_result(%__MODULE__{} = next_data, {:ok, assistant_msg}) do
+    ctx = hook_ctx(next_data)
+    usage = Map.get(assistant_msg, "usage") || %{}
+
+    with {:ok, totals} <- record_usage!(next_data.conversation_id, usage) do
+      Event.publish(
+        Event.usage_updated(next_data.conversation_id, next_data.turn_task_id, totals)
+      )
+    end
+
+    # `after_response` runs before tool dispatch: what it returns is stored and dispatched.
+    {:keep_state,
+     start_hook(next_data, {:after_response, usage}, fn ->
+       Extension.run_after_response(active_extensions(next_data), assistant_msg, ctx)
+     end)}
+  end
+
+  defp handle_llm_result(%__MODULE__{} = next_data, {:retry_after, delay_ms}) do
+    max_retries = SuperPi.AI.Retry.max_retries()
+
+    if next_data.retry_count < max_retries do
+      schedule_llm_backoff(next_data, delay_ms, max_retries)
+    else
+      fail_llm_turn(
+        next_data,
+        :llm_retries_exhausted,
+        "Model provider retry cap exceeded (#{max_retries} retries)"
+      )
+    end
+  end
+
+  defp handle_llm_result(%__MODULE__{} = next_data, {:error, reason}) do
+    err_msg = format_llm_error(reason)
+    fail_llm_turn(next_data, err_msg, err_msg)
+  end
+
+  defp schedule_llm_backoff(%__MODULE__{} = next_data, delay_ms, max_retries) do
+    retries = next_data.retry_count + 1
+
+    # Watchers may already hold text deltas of this attempt. The next attempt streams its own.
+    Event.publish(Event.stream_reset(next_data.conversation_id, next_data.turn_task_id, delay_ms))
+
+    Event.publish(
+      Event.notice(
+        next_data.conversation_id,
+        next_data.turn_task_id,
+        "warning",
+        "The model provider failed or is busy, retrying in #{delay_ms} ms " <>
+          "(retry #{retries} of #{max_retries})"
+      )
+    )
+
+    wake_at = DateTime.add(Clock.utc_now(), delay_ms, :millisecond)
+
+    if next_data.active_task_id do
+      next_data.active_task_id
+      |> TaskEngine.sleep_until(wake_at, %{"phase" => "backoff", "llm_retries" => retries})
+      |> check_task(next_data.active_task_id, "sleep")
+    end
+
+    {:next_state, :sleeping_backoff, %__MODULE__{next_data | retry_count: retries},
+     [{:state_timeout, delay_ms, :wake_from_backoff}]}
+  end
+
+  defp format_llm_error({:raised, %{message: msg}}), do: msg
+  defp format_llm_error({:raised, e}) when is_exception(e), do: Exception.message(e)
+
+  defp format_llm_error({:llm_deadline, ms}),
+    do: "The model call ran longer than its deadline of #{ms} ms"
+
+  defp format_llm_error(other), do: SuperPi.AI.Provider.format_error(other)
+
+  defp fail_llm_turn(%__MODULE__{} = next_data, reply_reason, task_error) do
+    if next_data.active_task_id do
+      TaskEngine.fail_task(next_data.active_task_id, %{"error" => task_error})
+    end
+
+    next_data = flush_steer_messages(next_data)
+
+    actions =
+      if next_data.reply_from do
+        [{:reply, next_data.reply_from, {:error, reply_reason}}]
+      else
+        []
+      end
+
+    {:next_state, :idle,
+     %__MODULE__{
+       next_data
+       | reply_from: nil,
+         active_task_id: nil,
+         retry_count: 0,
+         turn_status: {:error, reply_reason}
+     }, actions}
+  end
 
   defp expired?(deadline), do: is_integer(deadline) and Clock.system_ms() >= deadline
 

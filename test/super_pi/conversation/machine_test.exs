@@ -1599,4 +1599,14 @@ defmodule SuperPi.Conversation.MachineTest do
       assert Process.alive?(pid)
     end
   end
+
+  describe "struct contract" do
+    test "enforces :conversation_id when constructing a Machine struct" do
+      assert_raise ArgumentError, ~r/the following keys must also be given/, fn ->
+        struct!(Machine, %{})
+      end
+
+      assert %Machine{conversation_id: 123} = struct!(Machine, conversation_id: 123)
+    end
+  end
 end
