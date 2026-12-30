@@ -229,9 +229,15 @@ defmodule SuperPi.Plugins.Subagent do
 
     policy = Map.get(@policies, Map.get(args, "wait_policy", "all"))
 
+    max_tasks = SuperPi.Config.get(:subagent_tasks_max, 16)
+
     cond do
       tasks == [] ->
         {:error, "invalid_arguments", "Give `role` and `prompt`, or a non-empty `tasks` list."}
+
+      length(tasks) > max_tasks ->
+        {:error, "invalid_arguments",
+         "At most #{max_tasks} tasks may be delegated in one call (got #{length(tasks)})."}
 
       Enum.any?(tasks, &(&1 == :invalid)) ->
         {:error, "invalid_arguments", "Every task needs a string `role` and a string `prompt`."}

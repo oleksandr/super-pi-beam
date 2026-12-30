@@ -177,4 +177,103 @@ defmodule SuperPi.TigerStyleSafetyTest do
       end
     end
   end
+
+  describe "ProtectedPaths symlink hardening (P0-2)" do
+    @tag :tmp_dir
+    test "fails closed on symlink cycle without infinite recursion", %{tmp_dir: tmp_dir} do
+      link_a = Path.join(tmp_dir, "cycle_a")
+      link_b = Path.join(tmp_dir, "cycle_b")
+      File.ln_s!(link_b, link_a)
+      File.ln_s!(link_a, link_b)
+
+      assert SuperPi.Plugins.ProtectedPaths.is_protected?(link_a)
+    end
+
+    @tag :tmp_dir
+    test "blocks access through a symlinked parent directory pointing to .git", %{
+      tmp_dir: tmp_dir
+    } do
+      git_dir = Path.join(tmp_dir, ".git")
+      File.mkdir_p!(git_dir)
+      File.write!(Path.join(git_dir, "config"), "secret")
+
+      alias_dir = Path.join(tmp_dir, "safe_alias")
+      File.ln_s!(git_dir, alias_dir)
+
+      assert SuperPi.Plugins.ProtectedPaths.is_protected?(Path.join(alias_dir, "config"))
+    end
+  end
+
+  describe "CommandRunner.Default output_bytes_max (P0-8)" do
+    test "aborts and returns :output_limit_exceeded when command output exceeds cap" do
+      res =
+        SuperPi.CommandRunner.Default.run(
+          ["sh", "-c", "printf '0123456789abcdef0123456789abcdef'"],
+          timeout: 5_000,
+          output_bytes_max: 16
+        )
+
+      assert res == {:error, :output_limit_exceeded}
+    end
+  end
+
+  describe "StreamNormalizer bounded buffers (P0-7)" do
+    test "emits :stream_limit_exceeded when line buffer exceeds cap" do
+      prev = Application.get_env(:super_pi, :stream_normalizer_buffer_bytes_max)
+      Application.put_env(:super_pi, :stream_normalizer_buffer_bytes_max, 32)
+
+      on_exit(fn ->
+        if prev == nil,
+          do: Application.delete_env(:super_pi, :stream_normalizer_buffer_bytes_max),
+          else: Application.put_env(:super_pi, :stream_normalizer_buffer_bytes_max, prev)
+      end)
+
+      st = SuperPi.AI.StreamNormalizer.new(:anthropic, "claude-sonnet-4-5")
+      {events, next_st} = SuperPi.AI.StreamNormalizer.feed_chunk(st, String.duplicate("x", 64))
+
+      assert [{:error, %{reason: :stream_limit_exceeded, retryable: false}}] = events
+      assert next_st.limit_exceeded? == true
+    end
+  end
+
+  describe "MCP.HTTPPlug batch size limit (P0-11)" do
+    test "rejects JSON-RPC batch exceeding 100 items" do
+      batch = for i <- 1..101, do: %{"jsonrpc" => "2.0", "id" => i, "method" => "ping"}
+
+      conn =
+        Plug.Test.conn(:post, "/", JSON.encode!(batch))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> SuperPi.MCP.HTTPPlug.call(SuperPi.MCP.HTTPPlug.init([]))
+
+      assert conn.status == 400
+    end
+  end
+
+  describe "MCP.Transport.Stdio bounded :noeol line buffer (P0-9)" do
+    test "closes transport with :line_too_long when :noeol chunks exceed max" do
+      prev = Application.get_env(:super_pi, :mcp_stdio_line_bytes_max)
+      Application.put_env(:super_pi, :mcp_stdio_line_bytes_max, 1024)
+
+      on_exit(fn ->
+        if prev == nil,
+          do: Application.delete_env(:super_pi, :mcp_stdio_line_bytes_max),
+          else: Application.put_env(:super_pi, :mcp_stdio_line_bytes_max, prev)
+      end)
+
+      {:ok, state} = SuperPi.MCP.Transport.Stdio.start(command: "cat")
+      chunk = String.duplicate("a", 600)
+
+      assert {:ignore, state} =
+               SuperPi.MCP.Transport.Stdio.handle_info(
+                 state,
+                 {state.port, {:data, {:noeol, chunk}}}
+               )
+
+      assert {:closed, :line_too_long, _state} =
+               SuperPi.MCP.Transport.Stdio.handle_info(
+                 state,
+                 {state.port, {:data, {:noeol, chunk}}}
+               )
+    end
+  end
 end

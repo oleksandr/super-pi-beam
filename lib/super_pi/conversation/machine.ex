@@ -37,6 +37,12 @@ defmodule SuperPi.Conversation.Machine do
   @steer_skip_text "Tool call skipped: the user steered the conversation."
   @cancel_tool_text "Tool call cancelled by the user."
   @violation_skip_text "Tool call skipped: an extension failed."
+  @after_run_continues_max 32
+  @turn_steps_max 200
+  @steer_messages_max 64
+  @deferred_writes_max 64
+  @tool_calls_per_turn_max 128
+  @stop_timeout_ms 5_000
 
   require Logger
 
@@ -63,6 +69,9 @@ defmodule SuperPi.Conversation.Machine do
     :active_hook,
     # Retries of the current model call so far. The task state keeps it as "llm_retries".
     retry_count: 0,
+    # Bounded counters preventing infinite `:after_run` continuations or tool-call round loops.
+    after_run_continues: 0,
+    turn_steps: 0,
     extensions: [],
     mcp_started: false,
     pending_tool_calls: [],
@@ -144,7 +153,7 @@ defmodule SuperPi.Conversation.Machine do
           {:ok, pid}
 
         {:error, reason} ->
-          :gen_statem.stop(pid)
+          :gen_statem.stop(pid, :normal, @stop_timeout_ms)
           {:error, reason}
       end
     end
@@ -478,7 +487,9 @@ defmodule SuperPi.Conversation.Machine do
         await: nil,
         turn_span: nil,
         turn_task_id: nil,
-        turn_status: :ok
+        turn_status: :ok,
+        after_run_continues: 0,
+        turn_steps: 0
     }
 
     if data.stop_when_done and not is_nil(data.turn_task_id),
@@ -612,8 +623,12 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{} = data
       ) do
     if tool_call_open?(state, data) do
-      {:keep_state, %__MODULE__{data | deferred_writes: [text | data.deferred_writes]},
-       [{:reply, from, {:ok, %{mode: :write, entry_id: nil, deferred: true}}}]}
+      if length(data.deferred_writes) >= @deferred_writes_max do
+        {:keep_state_and_data, [{:reply, from, {:error, :queue_full}}]}
+      else
+        {:keep_state, %__MODULE__{data | deferred_writes: [text | data.deferred_writes]},
+         [{:reply, from, {:ok, %{mode: :write, entry_id: nil, deferred: true}}}]}
+      end
     else
       entry = append_write!(data.conversation_id, text)
       {:keep_state_and_data, [{:reply, from, {:ok, %{mode: :write, entry_id: entry.id}}}]}
@@ -671,9 +686,13 @@ defmodule SuperPi.Conversation.Machine do
         %__MODULE__{} = data
       )
       when busy_state in [:streaming_llm, :executing_tools] do
-    {:keep_state,
-     %__MODULE__{data | steer_preempted: true, steer_messages: [text | data.steer_messages]},
-     [{:reply, from, {:ok, :steered}}]}
+    if length(data.steer_messages) >= @steer_messages_max do
+      {:keep_state_and_data, [{:reply, from, {:error, :queue_full}}]}
+    else
+      {:keep_state,
+       %__MODULE__{data | steer_preempted: true, steer_messages: [text | data.steer_messages]},
+       [{:reply, from, {:ok, :steered}}]}
+    end
   end
 
   # The rate-limited attempt stored no assistant entry, so the steer text goes in now and the
@@ -1356,6 +1375,14 @@ defmodule SuperPi.Conversation.Machine do
         {:next_state, :preparing_request, flush_steer_messages(next_data),
          [{:next_event, :internal, :prepare}]}
 
+      tool_calls != [] and length(tool_calls) > @tool_calls_per_turn_max ->
+        record_skipped_results(next_data.conversation_id, tool_calls, @violation_skip_text)
+        finish_run_with_error(next_data, :too_many_tool_calls)
+
+      tool_calls != [] and next_data.turn_steps >= turn_steps_max() ->
+        record_skipped_results(next_data.conversation_id, tool_calls, @violation_skip_text)
+        finish_run_with_error(next_data, :max_turn_steps_exceeded)
+
       tool_calls != [] ->
         if next_data.active_task_id do
           TaskEngine.checkpoint_task(next_data.active_task_id, "executing_tools", %{
@@ -1366,7 +1393,12 @@ defmodule SuperPi.Conversation.Machine do
         send(self(), :next_tool)
 
         {:next_state, :executing_tools,
-         %__MODULE__{next_data | pending_tool_calls: tool_calls, completed_tool_results: []}}
+         %__MODULE__{
+           next_data
+           | pending_tool_calls: tool_calls,
+             completed_tool_results: [],
+             turn_steps: next_data.turn_steps + 1
+         }}
 
       true ->
         {:next_state, :settling_run, next_data, [{:next_event, :internal, :verify_run}]}
@@ -1528,18 +1560,28 @@ defmodule SuperPi.Conversation.Machine do
     end
   end
 
-  defp hook_done(:after_run, result, data) do
+  defp hook_done(:after_run, result, %__MODULE__{} = data) do
     case result do
       {:violation, e} ->
         fail_on_violation(data, e)
 
       {:ok, {:continue, verification_prompt}} ->
-        Storage.append_entry!(data.conversation_id, "pi.message", %{
-          "role" => "user",
-          "content" => [%{"type" => "text", "text" => verification_prompt}]
-        })
+        if data.after_run_continues >= after_run_continues_max() do
+          finish_run_with_error(data, :max_continuations_exceeded)
+        else
+          Storage.append_entry!(data.conversation_id, "pi.message", %{
+            "role" => "user",
+            "content" => [%{"type" => "text", "text" => verification_prompt}]
+          })
 
-        {:next_state, :preparing_request, data, [{:next_event, :internal, :prepare}]}
+          next_data = %__MODULE__{
+            data
+            | after_run_continues: data.after_run_continues + 1,
+              turn_steps: data.turn_steps + 1
+          }
+
+          {:next_state, :preparing_request, next_data, [{:next_event, :internal, :prepare}]}
+        end
 
       {:ok, :accept} ->
         complete_run(data)
@@ -1554,6 +1596,14 @@ defmodule SuperPi.Conversation.Machine do
       {:violation, e} ->
         fail_on_violation(data, e)
     end
+  end
+
+  defp after_run_continues_max do
+    SuperPi.Config.get(:machine_after_run_continues_max, @after_run_continues_max)
+  end
+
+  defp turn_steps_max do
+    SuperPi.Config.get(:machine_turn_steps_max, @turn_steps_max)
   end
 
   # Stores the (transformed) user message, the `pi.generation` task and the submission row in one

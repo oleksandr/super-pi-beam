@@ -20,6 +20,9 @@ defmodule SuperPi.MCP.Client do
   alias SuperPi.Clock
   alias SuperPi.MCP.Transport.{Stdio, StreamableHTTP}
 
+  @tool_pages_max 100
+  @tools_max 5_000
+
   @enforce_keys [:name, :transport, :tstate]
   defstruct [
     :name,
@@ -30,6 +33,7 @@ defmodule SuperPi.MCP.Client do
     next_id: 1,
     pending: %{},
     tools: [],
+    tool_pages: 0,
     waiters: []
   ]
 
@@ -54,7 +58,9 @@ defmodule SuperPi.MCP.Client do
   end
 
   @doc "Tool definitions as the server returned them (`name`, `description`, `inputSchema`)."
-  def tools(pid), do: GenServer.call(pid, :tools)
+  def tools(pid, timeout_ms \\ 5_000) when is_integer(timeout_ms) and timeout_ms > 0 do
+    GenServer.call(pid, :tools, timeout_ms)
+  end
 
   @doc """
   Calls a tool. Returns `{:ok, result}` with the server's `tools/call` result map,
@@ -197,14 +203,27 @@ defmodule SuperPi.MCP.Client do
   end
 
   defp dispatch_response(:list_tools, %{"result" => result}, state) do
+    pages = state.tool_pages + 1
     tools = state.tools ++ List.wrap(Map.get(result, "tools"))
+    cursor = Map.get(result, "nextCursor")
 
-    case Map.get(result, "nextCursor") do
-      cursor when is_binary(cursor) and cursor != "" ->
-        send_request(%{state | tools: tools}, "tools/list", %{"cursor" => cursor}, :list_tools)
+    cond do
+      length(tools) > @tools_max ->
+        fail_all(state, :too_many_tools)
 
-      _ ->
-        ready(%{state | tools: tools})
+      is_binary(cursor) and cursor != "" and pages >= @tool_pages_max ->
+        fail_all(state, :too_many_tools)
+
+      is_binary(cursor) and cursor != "" ->
+        send_request(
+          %{state | tools: tools, tool_pages: pages},
+          "tools/list",
+          %{"cursor" => cursor},
+          :list_tools
+        )
+
+      true ->
+        ready(%{state | tools: tools, tool_pages: pages})
     end
   end
 

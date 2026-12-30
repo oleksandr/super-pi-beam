@@ -105,15 +105,26 @@ defmodule SuperPi.MCP.HTTPPlug do
     end
   end
 
+  @batch_size_max 100
+  @body_bytes_max 4 * 1024 * 1024
+  @body_read_timeout_ms 15_000
+
   # The router parses a JSON body before it dispatches. Used on its own, this plug reads it.
   defp read_messages(conn) do
     case conn.body_params do
       %Plug.Conn.Unfetched{} ->
-        with {:ok, raw, conn} <- read_body(conn),
-             {:ok, decoded} <- JSON.decode(raw) do
-          messages(decoded, conn)
-        else
-          _ -> {:error, 400, "Parse error: the body is not JSON", conn}
+        case read_body(conn, length: @body_bytes_max, read_timeout: @body_read_timeout_ms) do
+          {:ok, raw, conn} ->
+            case JSON.decode(raw) do
+              {:ok, decoded} -> messages(decoded, conn)
+              {:error, _} -> {:error, 400, "Parse error: the body is not JSON", conn}
+            end
+
+          {:more, _partial, conn} ->
+            {:error, 413, "Payload Too Large: body exceeds #{@body_bytes_max} bytes", conn}
+
+          {:error, _reason} ->
+            {:error, 408, "Request Timeout while reading body", conn}
         end
 
       %{"_json" => list} when is_list(list) ->
@@ -128,7 +139,15 @@ defmodule SuperPi.MCP.HTTPPlug do
   end
 
   defp messages([], conn), do: {:error, 400, "Invalid Request: an empty batch", conn}
-  defp messages(list, conn) when is_list(list), do: {:ok, list, true, conn}
+
+  defp messages(list, conn) when is_list(list) do
+    if length(list) > @batch_size_max do
+      {:error, 400, "Invalid Request: batch exceeds maximum size of #{@batch_size_max}", conn}
+    else
+      {:ok, list, true, conn}
+    end
+  end
+
   defp messages(%{} = message, conn), do: {:ok, [message], false, conn}
 
   defp messages(_other, conn),

@@ -128,21 +128,26 @@ defmodule SuperPi.MCP.Manager do
   @spec declare_tools(term()) :: :ok
   def declare_tools(conversation_id) do
     # The machine and an ACP session both declare. A lock keeps one update from losing the other.
-    :global.trans({{:mcp_declare, conversation_id}, self()}, fn ->
-      agent = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
-      tools = Map.get(agent, "tools", [])
-      declared = MapSet.new(tools, & &1["name"])
+    :global.trans(
+      {{:mcp_declare, conversation_id}, self()},
+      fn ->
+        agent = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
+        tools = Map.get(agent, "tools", [])
+        declared = MapSet.new(tools, & &1["name"])
 
-      # Its own tools first: `call_tool/3` prefers them over a `:global` tool of the same name.
-      new_tools =
-        (scope_tools(conversation_id) ++
-           Enum.filter(Tools.active_llm_tools(), &String.starts_with?(&1["name"], "mcp__")))
-        |> Enum.reject(&MapSet.member?(declared, &1["name"]))
-        |> Enum.uniq_by(& &1["name"])
+        # Its own tools first: `call_tool/3` prefers them over a `:global` tool of the same name.
+        new_tools =
+          (scope_tools(conversation_id) ++
+             Enum.filter(Tools.active_llm_tools(), &String.starts_with?(&1["name"], "mcp__")))
+          |> Enum.reject(&MapSet.member?(declared, &1["name"]))
+          |> Enum.uniq_by(& &1["name"])
 
-      if new_tools != [],
-        do: Storage.configure_agent!(conversation_id, %{"tools" => tools ++ new_tools})
-    end)
+        if new_tools != [],
+          do: Storage.configure_agent!(conversation_id, %{"tools" => tools ++ new_tools})
+      end,
+      [node()],
+      50
+    )
 
     :ok
   end

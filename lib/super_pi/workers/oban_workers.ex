@@ -318,7 +318,7 @@ defmodule SuperPi.Workers.SubagentWorker do
 
   defp stop_machine(pid, child_id) do
     try do
-      :gen_statem.stop(pid)
+      :gen_statem.stop(pid, :normal, 5_000)
     catch
       :exit, _ -> :ok
     end
@@ -388,10 +388,22 @@ defmodule SuperPi.Workers.SubagentWorker do
   defp format_reason(:cancelled), do: "cancelled"
   defp format_reason(reason), do: SuperPi.AI.Provider.format_error(reason)
 
-  defp truncate(text) when byte_size(text) > @max_summary_chars,
-    do: binary_part(text, 0, @max_summary_chars) <> "\n[truncated]"
+  defp truncate(text) when is_binary(text) and byte_size(text) > @max_summary_chars do
+    safe_utf8_prefix(binary_part(text, 0, @max_summary_chars)) <> "\n[truncated]"
+  end
 
   defp truncate(text), do: text
+
+  # Trim up to 3 trailing bytes if `binary_part/3` sliced inside a multi-byte UTF-8 codepoint.
+  defp safe_utf8_prefix(bin) when byte_size(bin) == 0, do: ""
+
+  defp safe_utf8_prefix(bin) do
+    if String.valid?(bin) do
+      bin
+    else
+      safe_utf8_prefix(binary_part(bin, 0, byte_size(bin) - 1))
+    end
+  end
 
   defp aborted?(task_id),
     do: match?(%TaskSchema{abort_requested: true}, TaskEngine.get_task(task_id))

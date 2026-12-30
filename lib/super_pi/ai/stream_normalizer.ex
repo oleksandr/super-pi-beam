@@ -21,6 +21,9 @@ defmodule SuperPi.AI.StreamNormalizer do
 
   alias SuperPi.AI.Retry
 
+  @buffer_bytes_max 4 * 1024 * 1024
+  @stream_bytes_max 32 * 1024 * 1024
+
   @enforce_keys [:provider, :model]
   defstruct provider: :anthropic,
             model: "claude-sonnet-4-5",
@@ -33,7 +36,9 @@ defmodule SuperPi.AI.StreamNormalizer do
             last_was_cr?: false,
             block_counter: 0,
             active_block_idx: nil,
-            done?: false
+            done?: false,
+            stream_bytes: 0,
+            limit_exceeded?: false
 
   @type t :: %__MODULE__{
           provider: :anthropic | :openai | :google,
@@ -47,7 +52,9 @@ defmodule SuperPi.AI.StreamNormalizer do
           last_was_cr?: boolean(),
           block_counter: non_neg_integer(),
           active_block_idx: non_neg_integer() | nil,
-          done?: boolean()
+          done?: boolean(),
+          stream_bytes: non_neg_integer(),
+          limit_exceeded?: boolean()
         }
 
   @doc """
@@ -63,6 +70,10 @@ defmodule SuperPi.AI.StreamNormalizer do
   Handles arbitrary mid-line and mid-JSON chunk boundaries without losing state.
   """
   @spec feed_chunk(t(), binary()) :: {list(tuple()), t()}
+  def feed_chunk(%__MODULE__{limit_exceeded?: true} = state, chunk) when is_binary(chunk) do
+    {[], state}
+  end
+
   def feed_chunk(%__MODULE__{} = state, chunk) when is_binary(chunk) do
     # If the previous chunk ended with \r, and this chunk starts with \n, drop that \n
     chunk =
@@ -72,35 +83,76 @@ defmodule SuperPi.AI.StreamNormalizer do
         chunk
       end
 
-    combined = state.buffer <> chunk
-    {lines, remaining_buffer, last_was_cr?} = extract_lines(combined)
+    next_stream_bytes = state.stream_bytes + byte_size(chunk)
 
-    state = %__MODULE__{state | buffer: remaining_buffer, last_was_cr?: last_was_cr?}
+    if next_stream_bytes > stream_bytes_max() do
+      {[{:error, %{reason: :stream_limit_exceeded, retryable: false}}],
+       %__MODULE__{
+         state
+         | buffer: "",
+           data_lines: [],
+           stream_bytes: next_stream_bytes,
+           limit_exceeded?: true
+       }}
+    else
+      combined = state.buffer <> chunk
+      {lines, remaining_buffer, last_was_cr?} = extract_lines(combined)
 
-    Enum.reduce(lines, {[], state}, fn line, {acc_events, st} ->
-      {new_events, st2} = process_line(st, line)
-      {acc_events ++ new_events, st2}
-    end)
+      if byte_size(remaining_buffer) > buffer_bytes_max() do
+        {[{:error, %{reason: :stream_limit_exceeded, retryable: false}}],
+         %__MODULE__{
+           state
+           | buffer: "",
+             data_lines: [],
+             stream_bytes: next_stream_bytes,
+             limit_exceeded?: true
+         }}
+      else
+        state = %__MODULE__{
+          state
+          | buffer: remaining_buffer,
+            last_was_cr?: last_was_cr?,
+            stream_bytes: next_stream_bytes
+        }
+
+        {events_rev, next_state} =
+          Enum.reduce(lines, {[], state}, fn line, {acc_rev, st} ->
+            {new_events, st2} = process_line(st, line)
+            {Enum.reverse(new_events, acc_rev), st2}
+          end)
+
+        {Enum.reverse(events_rev), next_state}
+      end
+    end
+  end
+
+  defp buffer_bytes_max do
+    SuperPi.Config.get(:stream_normalizer_buffer_bytes_max, @buffer_bytes_max)
+  end
+
+  defp stream_bytes_max do
+    SuperPi.Config.get(:stream_normalizer_stream_bytes_max, @stream_bytes_max)
   end
 
   @doc """
   Flushes any remaining complete SSE data in the buffer and returns `{events, final_state}`.
   """
   @spec flush(t()) :: {list(tuple()), t()}
+  def flush(%__MODULE__{limit_exceeded?: true} = state), do: {[], state}
   def flush(%__MODULE__{buffer: "", data_lines: []} = state), do: {[], state}
 
   def flush(%__MODULE__{} = state) do
     {lines, _rem, _cr} = extract_lines(state.buffer <> "\n")
     state = %__MODULE__{state | buffer: "", last_was_cr?: false}
 
-    {line_events, state} =
-      Enum.reduce(lines, {[], state}, fn line, {acc_events, st} ->
+    {line_events_rev, state} =
+      Enum.reduce(lines, {[], state}, fn line, {acc_rev, st} ->
         {new_events, st2} = process_line(st, line)
-        {acc_events ++ new_events, st2}
+        {Enum.reverse(new_events, acc_rev), st2}
       end)
 
     {dispatch_events, state} = dispatch_buffered_event(state)
-    {line_events ++ dispatch_events, state}
+    {Enum.reverse(line_events_rev) ++ dispatch_events, state}
   end
 
   @doc """

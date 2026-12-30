@@ -48,7 +48,9 @@ defmodule SuperPi.Plugins.AutoCommit do
       do_perform_commit(ws, summary, prefix)
     end
   rescue
-    _ -> :accept
+    e ->
+      Logger.warning("[AutoCommit] Auto-commit failed: #{Exception.message(e)}")
+      :accept
   end
 
   defp merge_in_progress?(ws) do
@@ -57,32 +59,25 @@ defmodule SuperPi.Plugins.AutoCommit do
   end
 
   defp do_perform_commit(ws, summary, prefix) do
-    case git(ws, ["status", "--porcelain"]) do
-      {:ok, %{exit: 0, out: status}} when byte_size(status) > 0 ->
-        # Stage all modifications
-        git(ws, ["add", "-A"])
+    with {:ok, %{exit: 0, out: status}} when byte_size(status) > 0 <-
+           git(ws, ["status", "--porcelain"]),
+         :ok <- stage_excluding_env(ws),
+         {:ok, %{exit: 1}} <- git(ws, ["diff", "--cached", "--quiet"]) do
+      msg = commit_message(summary, prefix)
 
-        # Unstage sensitive files like .env so they are never auto-committed
-        git(ws, ["reset", "-q", "HEAD", "--", ".env", ".env.*"])
+      case git(ws, ["commit", "-m", msg]) do
+        {:ok, %{exit: 0}} ->
+          Logger.info("[AutoCommit] Successfully auto-committed changes: #{msg}")
 
-        case git(ws, ["diff", "--cached", "--quiet"]) do
-          {:ok, %{exit: 1}} ->
-            msg = commit_message(summary, prefix)
+        {:ok, %{out: err}} ->
+          Logger.debug("[AutoCommit] Commit skipped or failed: #{String.trim(err)}")
 
-            case git(ws, ["commit", "-m", msg]) do
-              {:ok, %{exit: 0}} ->
-                Logger.info("[AutoCommit] Successfully auto-committed changes: #{msg}")
-
-              {:ok, %{out: err}} ->
-                Logger.debug("[AutoCommit] Commit skipped or failed: #{String.trim(err)}")
-
-              {:error, reason} ->
-                Logger.debug("[AutoCommit] Commit skipped or failed: #{inspect(reason)}")
-            end
-
-          _ ->
-            :ok
-        end
+        {:error, reason} ->
+          Logger.debug("[AutoCommit] Commit skipped or failed: #{inspect(reason)}")
+      end
+    else
+      {:error, step, reason} ->
+        Logger.warning("[AutoCommit] Aborting commit because #{step} failed: #{inspect(reason)}")
 
       _ ->
         :ok
@@ -90,6 +85,24 @@ defmodule SuperPi.Plugins.AutoCommit do
 
     :accept
   end
+
+  defp stage_excluding_env(ws) do
+    with {:ok, %{exit: 0}} <- tag_step(:git_add, git(ws, ["add", "-A"])),
+         {:ok, %{exit: 0}} <- tag_step(:unstage_env, unstage_env_files(ws)) do
+      :ok
+    end
+  end
+
+  defp unstage_env_files(ws) do
+    if match?({:ok, %{exit: 0}}, git(ws, ["rev-parse", "-q", "--verify", "HEAD"])) do
+      git(ws, ["reset", "-q", "HEAD", "--", ".env", ".env.*"])
+    else
+      git(ws, ["rm", "--cached", "--ignore-unmatch", "-q", "--", ".env", ".env.*"])
+    end
+  end
+
+  defp tag_step(_step, {:ok, %{exit: 0}} = ok), do: ok
+  defp tag_step(step, other), do: {:error, step, other}
 
   defp git(ws, args), do: CommandRunner.run(["git" | args], cd: ws)
 

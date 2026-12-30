@@ -146,6 +146,8 @@ defmodule SuperPi.Plugins.ProtectedPaths do
 
   defp check_path(_tool_name, _, _config), do: :allow
 
+  @symlink_hops_max 40
+
   @doc """
   Checks if a given relative or absolute path matches any protected pattern.
   Accepts either a keyword list / map config or a list of custom patterns.
@@ -156,26 +158,20 @@ defmodule SuperPi.Plugins.ProtectedPaths do
     normalized = String.replace(path, "\\", "/")
     effective = effective_patterns(patterns)
 
-    matches_path? =
-      Enum.any?(effective, fn
-        %Regex{} = r ->
-          Regex.match?(r, normalized)
-
-        pat when is_binary(pat) ->
-          String.contains?(String.downcase(normalized), String.downcase(pat))
-      end)
-
-    if matches_path? do
+    if matches_patterns?(normalized, effective) do
       true
     else
-      # Check if path is a symlink or exists and its real target is protected
-      case File.read_link(path) do
-        {:ok, target} ->
-          resolved = Path.expand(target, Path.dirname(path))
-          is_protected?(resolved, patterns)
+      # Resolve symlinks component-by-component with a hop cap so both symlink cycles
+      # and parent-directory symlinks (e.g. safe_dir/config where safe_dir -> .git)
+      # are caught safely. Fail closed if a symlink loop exhausts the hop budget.
+      case resolve_canonical_bounded(path, @symlink_hops_max) do
+        {:ok, resolved} ->
+          resolved_norm = String.replace(resolved, "\\", "/")
+          matches_patterns?(resolved_norm, effective)
 
-        _ ->
-          false
+        {:error, :symlink_loop} ->
+          Logger.warning("[ProtectedPaths] Blocked path due to symlink loop: #{path}")
+          true
       end
     end
   end
@@ -185,6 +181,47 @@ defmodule SuperPi.Plugins.ProtectedPaths do
   end
 
   def is_protected?(_, _), do: false
+
+  defp matches_patterns?(normalized, patterns) do
+    Enum.any?(patterns, fn
+      %Regex{} = r ->
+        Regex.match?(r, normalized)
+
+      pat when is_binary(pat) ->
+        String.contains?(String.downcase(normalized), String.downcase(pat))
+    end)
+  end
+
+  defp resolve_canonical_bounded(path, hops_max) do
+    expanded = Path.expand(path)
+    [_root | parts] = Path.split(expanded)
+    walk_canonical(parts, [], hops_max)
+  end
+
+  defp walk_canonical([], resolved, _hops), do: {:ok, join_canonical(resolved)}
+  defp walk_canonical(["" | rest], resolved, hops), do: walk_canonical(rest, resolved, hops)
+  defp walk_canonical(["." | rest], resolved, hops), do: walk_canonical(rest, resolved, hops)
+
+  defp walk_canonical([".." | rest], [], hops), do: walk_canonical(rest, [], hops)
+  defp walk_canonical([".." | rest], [_ | tail], hops), do: walk_canonical(rest, tail, hops)
+
+  defp walk_canonical(_parts, _resolved, hops) when hops <= 0, do: {:error, :symlink_loop}
+
+  defp walk_canonical([name | rest], resolved, hops) do
+    candidate = join_canonical([name | resolved])
+
+    case File.read_link(candidate) do
+      {:ok, target} ->
+        [_root | target_parts] = Path.split(Path.expand(target, join_canonical(resolved)))
+        walk_canonical(target_parts ++ rest, [], hops - 1)
+
+      {:error, _} ->
+        walk_canonical(rest, [name | resolved], hops)
+    end
+  end
+
+  defp join_canonical([]), do: "/"
+  defp join_canonical(resolved), do: "/" <> (resolved |> Enum.reverse() |> Enum.join("/"))
 
   defp effective_patterns(opts) do
     custom =

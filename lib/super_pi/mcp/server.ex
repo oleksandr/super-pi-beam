@@ -836,7 +836,7 @@ defmodule SuperPi.MCP.Server do
         %{"output" => "Harness task failed: #{inspect(reason)}", "is_error" => true}
     after
       try do
-        :gen_statem.stop(machine_pid)
+        :gen_statem.stop(machine_pid, :normal, 5_000)
       catch
         :exit, _ -> :ok
       end

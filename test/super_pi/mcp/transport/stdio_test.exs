@@ -32,7 +32,7 @@ defmodule SuperPi.MCP.Transport.StdioTest do
     end
 
     test "starts the command and keeps an empty line buffer" do
-      assert {:ok, %{port: port, buf: ""} = state} = sh("sleep 5")
+      assert {:ok, %{port: port, chunks: [], buf_bytes: 0} = state} = sh("sleep 5")
       assert is_port(port)
       assert :ok = Stdio.close(state)
     end
@@ -71,7 +71,9 @@ defmodule SuperPi.MCP.Transport.StdioTest do
       on_exit(fn -> Stdio.close(state) end)
 
       state = Stdio.send_message(state, %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
-      assert {:messages, [%{"id" => 1, "method" => "ping"}], %{buf: ""}} = next_result(state)
+
+      assert {:messages, [%{"id" => 1, "method" => "ping"}], %{chunks: [], buf_bytes: 0}} =
+               next_result(state)
     end
 
     test "one object per line, in order" do
@@ -105,7 +107,7 @@ defmodule SuperPi.MCP.Transport.StdioTest do
       {:ok, state} =
         sh(~S[printf '{"big":"'; head -c 5000000 /dev/zero | tr '\0' a; printf '"}\n'])
 
-      assert {:messages, [%{"big" => big}], %{buf: ""}} = next_result(state)
+      assert {:messages, [%{"big" => big}], %{chunks: [], buf_bytes: 0}} = next_result(state)
       assert byte_size(big) == 5_000_000
     end
 

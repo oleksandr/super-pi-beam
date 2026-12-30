@@ -9,11 +9,14 @@ defmodule SuperPi.Durable.DeferredFlusher do
   """
   use GenServer
 
+  require Logger
+
   alias SuperPi.Clock
   alias SuperPi.Durable.{Doc, Storage}
 
   @pending_ets :super_pi_deferred_pending
   @default_flush_interval_ms 1_000
+  @pending_entries_max 10_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -25,9 +28,33 @@ defmodule SuperPi.Durable.DeferredFlusher do
   """
   def stage_deferred(scope_kind, scope_id, kind, value, key \\ "") when is_map(value) do
     ensure_pending_ets!()
+    ets_key = {scope_kind, scope_id, kind, key}
+    maybe_evict_pending(ets_key)
     Doc.put_ets_overlay(scope_kind, scope_id, kind, value, 0, key)
-    :ets.insert(@pending_ets, {{scope_kind, scope_id, kind, key}, value})
+    :ets.insert(@pending_ets, {ets_key, value})
     :ok
+  end
+
+  defp maybe_evict_pending(key) do
+    cap = SuperPi.Config.get(:deferred_pending_entries_max, @pending_entries_max)
+
+    if is_integer(cap) and cap > 0 and not :ets.member(@pending_ets, key) and
+         :ets.info(@pending_ets, :size) >= cap do
+      batch_size = max(div(cap, 10), 1)
+
+      case :ets.select(@pending_ets, [{{:"$1", :_}, [], [:"$1"]}], batch_size) do
+        {keys, _cont} ->
+          Enum.each(keys, &:ets.delete(@pending_ets, &1))
+          Doc.cache_invalidate(keys)
+
+          Logger.warning(
+            "[DeferredFlusher] Evicted #{length(keys)} pending entries at cap #{cap}"
+          )
+
+        :"$end_of_table" ->
+          :ok
+      end
+    end
   end
 
   @doc """
@@ -82,7 +109,9 @@ defmodule SuperPi.Durable.DeferredFlusher do
     try do
       flush_now!()
     rescue
-      _ -> :ok
+      e ->
+        Logger.warning("[DeferredFlusher] Shutdown flush failed: #{Exception.message(e)}")
+        :ok
     end
 
     :ok

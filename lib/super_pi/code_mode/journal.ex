@@ -92,7 +92,7 @@ defmodule SuperPi.CodeMode.Journal do
   end
 
   defp deserialize_term(%{"__erl_term__" => b64}) when is_binary(b64) do
-    :erlang.binary_to_term(Base.decode64!(b64))
+    :erlang.binary_to_term(Base.decode64!(b64), [:safe])
   end
 
   defp deserialize_term(val), do: val

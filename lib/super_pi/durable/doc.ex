@@ -155,7 +155,14 @@ defmodule SuperPi.Durable.Doc do
       Process.put(:super_pi_tx_doc_keys, [cache_key | keys])
     end
 
-    cache_put(cache_key, new_value, seq)
+    case Process.get(:super_pi_tx_cache_writes) do
+      %{} = tx_writes ->
+        Process.put(:super_pi_tx_cache_writes, Map.put(tx_writes, cache_key, {new_value, seq}))
+
+      nil ->
+        cache_put(cache_key, new_value, seq)
+    end
+
     {:ok, new_value}
   end
 
@@ -236,6 +243,17 @@ defmodule SuperPi.Durable.Doc do
     end
   end
 
+  @doc false
+  def commit_tx_cache(tx_writes) when is_map(tx_writes) do
+    ensure_ets!()
+
+    Enum.each(tx_writes, fn {cache_key, {value, seq}} ->
+      cache_put(cache_key, value, seq)
+    end)
+
+    :ok
+  end
+
   @doc "Removes cache entries (another node wrote these documents)."
   def cache_invalidate(keys) when is_list(keys) do
     ensure_ets!()
@@ -276,21 +294,35 @@ defmodule SuperPi.Durable.Doc do
   """
   def snapshot(scope_kind, scope_id, kind, key \\ "") do
     ensure_ets!()
+    cache_key = {scope_kind, scope_id, kind, key}
 
-    case cache_get({scope_kind, scope_id, kind, key}) do
+    case tx_cache_get(cache_key) do
       {:ok, value} ->
         value
 
       :miss ->
-        case find_active_doc(scope_kind, scope_id, kind, key) do
-          nil ->
-            nil
+        case cache_get(cache_key) do
+          {:ok, value} ->
+            value
 
-          doc ->
-            {val, _count} = reconstruct_doc_value(doc.id, nil)
-            if val != nil, do: cache_put({scope_kind, scope_id, kind, key}, val, doc.created_seq)
-            val
+          :miss ->
+            case find_active_doc(scope_kind, scope_id, kind, key) do
+              nil ->
+                nil
+
+              doc ->
+                {val, _count} = reconstruct_doc_value(doc.id, nil)
+                if val != nil, do: cache_put(cache_key, val, doc.created_seq)
+                val
+            end
         end
+    end
+  end
+
+  defp tx_cache_get(cache_key) do
+    case Process.get(:super_pi_tx_cache_writes) do
+      %{^cache_key => {value, _seq}} -> {:ok, value}
+      _ -> :miss
     end
   end
 

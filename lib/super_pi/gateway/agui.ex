@@ -140,7 +140,8 @@ defmodule SuperPi.Gateway.AGUI do
           end)
 
         try do
-          run_loop(conn, conv_id, pid, task.ref, rstate)
+          deadline_ms = SuperPi.Clock.monotonic_ms() + @run_timeout_ms
+          run_loop(conn, conv_id, pid, task.ref, rstate, deadline_ms)
         after
           Event.unsubscribe(conv_id)
           flush_mailbox(conv_id)
@@ -151,15 +152,17 @@ defmodule SuperPi.Gateway.AGUI do
     end
   end
 
-  defp run_loop(conn, conv_id, pid, ref, rstate) do
+  defp run_loop(conn, conv_id, pid, ref, rstate, deadline_ms) do
+    wait_ms = max(deadline_ms - SuperPi.Clock.monotonic_ms(), 0)
+
     receive do
       {:conversation_event, ^conv_id, %{} = wire} ->
-        events = [wire | collect_batch(conv_id, [])]
+        events = [wire | collect_batch(conv_id)]
         {items, rstate, ended?} = render_batch(events, rstate)
 
         case send_items(conn, items) do
           {:ok, conn} when ended? -> conn
-          {:ok, conn} -> run_loop(conn, conv_id, pid, ref, rstate)
+          {:ok, conn} -> run_loop(conn, conv_id, pid, ref, rstate, deadline_ms)
           :error -> cancel(conv_id, pid, conn)
         end
 
@@ -184,12 +187,12 @@ defmodule SuperPi.Gateway.AGUI do
       {:DOWN, ^ref, :process, _pid, reason} ->
         finish_with_error(conn, rstate, "Run worker crashed: #{inspect(reason)}")
     after
-      @run_timeout_ms -> finish_with_error(conn, rstate, "The run timed out.")
+      wait_ms -> finish_with_error(conn, rstate, "The run timed out.")
     end
   end
 
   defp finish_remaining(conn, conv_id, rstate) do
-    events = collect_batch(conv_id, [])
+    events = collect_batch(conv_id)
     {items, rstate, _ended?} = render_batch(events, rstate)
     {tail, _} = Renderer.AGUI.flush(rstate)
 
@@ -261,7 +264,7 @@ defmodule SuperPi.Gateway.AGUI do
   defp attach_loop(conn, conv_id, rstate) do
     receive do
       {:conversation_event, ^conv_id, %{} = wire} ->
-        events = [wire | collect_batch(conv_id, [])]
+        events = [wire | collect_batch(conv_id)]
         {items, rstate, _ended?} = render_batch(events, rstate)
 
         case send_items(conn, items) do
@@ -345,12 +348,27 @@ defmodule SuperPi.Gateway.AGUI do
     {Renderer.AGUI.coalesce(items), rstate, ended?}
   end
 
-  # Takes the events that arrive in the next few ms, so a burst of deltas becomes one content event.
-  defp collect_batch(conv_id, acc) do
+  @batch_events_max 64
+
+  # Takes events that arrive within a fixed monotonic window and item cap, so a burst of deltas
+  # coalesces without ever livelocking or growing unbounded.
+  defp collect_batch(conv_id) do
+    deadline_ms = SuperPi.Clock.monotonic_ms() + @batch_ms
+    collect_batch(conv_id, [], deadline_ms, @batch_events_max)
+  end
+
+  defp collect_batch(_conv_id, acc, _deadline_ms, remaining) when remaining <= 0 do
+    Enum.reverse(acc)
+  end
+
+  defp collect_batch(conv_id, acc, deadline_ms, remaining) do
+    wait_ms = max(deadline_ms - SuperPi.Clock.monotonic_ms(), 0)
+
     receive do
-      {:conversation_event, ^conv_id, %{} = wire} -> collect_batch(conv_id, [wire | acc])
+      {:conversation_event, ^conv_id, %{} = wire} ->
+        collect_batch(conv_id, [wire | acc], deadline_ms, remaining - 1)
     after
-      @batch_ms -> Enum.reverse(acc)
+      wait_ms -> Enum.reverse(acc)
     end
   end
 

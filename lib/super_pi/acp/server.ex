@@ -86,7 +86,7 @@ defmodule SuperPi.ACP.Server do
             String.trim(line) != "",
             do: send(pid, {:acp_line, String.trim(line)})
 
-        GenServer.stop(pid)
+        GenServer.stop(pid, :normal, 5_000)
       end)
 
     receive do

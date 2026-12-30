@@ -29,6 +29,9 @@ defmodule SuperPi.RPC.Server do
 
   @max_in_flight_batches 2
   @max_coalesced_queue 1_000
+  @clients_max 256
+  @line_bytes_max 1_000_000
+  @port_call_timeout_ms 5_000
 
   @enforce_keys [:listen_socket, :client_supervisor]
   defstruct [
@@ -48,7 +51,7 @@ defmodule SuperPi.RPC.Server do
   end
 
   def port(server_pid) do
-    GenServer.call(server_pid, :port)
+    GenServer.call(server_pid, :port, @port_call_timeout_ms)
   end
 
   @doc """
@@ -214,7 +217,8 @@ defmodule SuperPi.RPC.Server do
           {sock, nil, path}
       end
 
-    {:ok, client_supervisor} = Task.Supervisor.start_link()
+    clients_max = SuperPi.Config.get(:rpc_clients_max, @clients_max)
+    {:ok, client_supervisor} = Task.Supervisor.start_link(max_children: clients_max)
     spawn_link(fn -> accept_loop(listen_socket, client_supervisor) end)
 
     {:ok,
@@ -266,19 +270,39 @@ defmodule SuperPi.RPC.Server do
   defp accept_loop(listen_socket, client_supervisor) do
     case :gen_tcp.accept(listen_socket) do
       {:ok, client_sock} ->
-        {:ok, pid} =
-          Task.Supervisor.start_child(
-            client_supervisor,
-            fn -> serve_client_socket(client_sock, new_client_state()) end,
-            shutdown: :brutal_kill
-          )
+        case Task.Supervisor.start_child(
+               client_supervisor,
+               fn -> serve_client_socket(client_sock, new_client_state()) end,
+               shutdown: :brutal_kill
+             ) do
+          {:ok, pid} ->
+            case :gen_tcp.controlling_process(client_sock, pid) do
+              :ok ->
+                send(pid, :socket_ready)
 
-        :ok = :gen_tcp.controlling_process(client_sock, pid)
-        send(pid, :socket_ready)
+              {:error, _} ->
+                :gen_tcp.close(client_sock)
+                Process.exit(pid, :kill)
+            end
+
+          {:error, :max_children} ->
+            :gen_tcp.close(client_sock)
+
+          {:error, _reason} ->
+            :gen_tcp.close(client_sock)
+        end
+
         accept_loop(listen_socket, client_supervisor)
 
       {:error, :closed} ->
         :ok
+
+      {:error, :econnaborted} ->
+        accept_loop(listen_socket, client_supervisor)
+
+      {:error, reason} when reason in [:emfile, :enfile] ->
+        Process.sleep(100)
+        accept_loop(listen_socket, client_supervisor)
 
       {:error, _} ->
         :ok
@@ -299,11 +323,15 @@ defmodule SuperPi.RPC.Server do
   defp client_loop(sock, client_state, buf) do
     receive do
       {:tcp, ^sock, chunk} ->
-        new_buf = buf <> chunk
-        {lines, rem_buf} = split_lines(new_buf)
-        next_state = process_lines(sock, lines, client_state)
-        rearm(sock)
-        client_loop(sock, next_state, rem_buf)
+        if byte_size(buf) + byte_size(chunk) > @line_bytes_max do
+          close_transport(sock)
+        else
+          new_buf = buf <> chunk
+          {lines, rem_buf} = split_lines(new_buf)
+          next_state = process_lines(sock, lines, client_state)
+          rearm(sock)
+          client_loop(sock, next_state, rem_buf)
+        end
 
       {:async_rpc_reply, reply, notifs, task_pid} ->
         if reply do

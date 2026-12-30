@@ -11,6 +11,7 @@ defmodule SuperPi.MCP.Transport.Stdio do
 
   @protocol_version "2024-11-05"
   @max_line 4 * 1024 * 1024
+  @line_bytes_max 16 * 1024 * 1024
 
   @impl true
   def protocol_version, do: @protocol_version
@@ -38,29 +39,52 @@ defmodule SuperPi.MCP.Transport.Stdio do
             {:env, env_list(Keyword.get(opts, :env, %{}))}
           ] ++ if(cwd = Keyword.get(opts, :cwd), do: [{:cd, cwd}], else: [])
 
-        {:ok, %{port: Port.open({:spawn_executable, path}, port_opts), buf: ""}}
+        {:ok, %{port: Port.open({:spawn_executable, path}, port_opts), chunks: [], buf_bytes: 0}}
     end
   end
 
   @impl true
   def send_message(%{port: port} = state, message) do
-    Port.command(port, JSON.encode!(message) <> "\n")
+    Port.command(port, [JSON.encode!(message), ?\n])
     state
   end
 
   @impl true
-  def handle_info(%{port: port, buf: buf} = state, {port, {:data, {:eol, line}}}) do
-    {:messages, decode(buf <> line), %{state | buf: ""}}
+  def handle_info(
+        %{port: port, chunks: chunks, buf_bytes: buf_bytes} = state,
+        {port, {:data, {:eol, line}}}
+      ) do
+    if buf_bytes + byte_size(line) > line_bytes_max() do
+      close(state)
+      {:closed, :line_too_long, %{state | chunks: [], buf_bytes: 0}}
+    else
+      full = [line | chunks] |> Enum.reverse() |> IO.iodata_to_binary()
+      {:messages, decode(full), %{state | chunks: [], buf_bytes: 0}}
+    end
   end
 
-  def handle_info(%{port: port, buf: buf} = state, {port, {:data, {:noeol, chunk}}}) do
-    {:ignore, %{state | buf: buf <> chunk}}
+  def handle_info(
+        %{port: port, chunks: chunks, buf_bytes: buf_bytes} = state,
+        {port, {:data, {:noeol, chunk}}}
+      ) do
+    next_bytes = buf_bytes + byte_size(chunk)
+
+    if next_bytes > line_bytes_max() do
+      close(state)
+      {:closed, :line_too_long, %{state | chunks: [], buf_bytes: 0}}
+    else
+      {:ignore, %{state | chunks: [chunk | chunks], buf_bytes: next_bytes}}
+    end
   end
 
   def handle_info(%{port: port} = state, {port, {:exit_status, code}}),
     do: {:closed, {:server_exited, code}, state}
 
   def handle_info(state, _other), do: {:ignore, state}
+
+  defp line_bytes_max do
+    SuperPi.Config.get(:mcp_stdio_line_bytes_max, @line_bytes_max)
+  end
 
   @impl true
   def close(%{port: port}) when is_port(port) do

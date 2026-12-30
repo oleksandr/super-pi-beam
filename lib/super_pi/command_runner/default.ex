@@ -12,6 +12,7 @@ defmodule SuperPi.CommandRunner.Default do
   alias SuperPi.Clock
 
   @default_timeout_ms 600_000
+  @default_output_bytes_max 4 * 1024 * 1024
 
   @impl true
   def run([exe | args], opts) do
@@ -29,10 +30,12 @@ defmodule SuperPi.CommandRunner.Default do
     # A timer message instead of a clock read: the wait ends on whichever message arrives first. The
     # timer goes through the Clock seam, so a test with a virtual clock controls the timeout too.
     ref = make_ref()
-    timer = start_timer(Keyword.get(opts, :timeout, @default_timeout_ms), ref)
+    timeout_ms = normalize_timeout_ms(Keyword.get(opts, :timeout, @default_timeout_ms))
+    output_bytes_max = normalize_output_bytes_max(Keyword.get(opts, :output_bytes_max))
+    timer = start_timer(timeout_ms, ref)
 
     try do
-      collect(port, os_pid, ref, "")
+      collect(port, os_pid, ref, [], 0, output_bytes_max)
     after
       send(watcher, :done)
       if timer, do: Process.cancel_timer(timer)
@@ -77,18 +80,34 @@ defmodule SuperPi.CommandRunner.Default do
     end
   end
 
-  defp start_timer(:infinity, _ref), do: nil
+  defp normalize_timeout_ms(ms) when is_integer(ms) and ms > 0, do: ms
+  defp normalize_timeout_ms(_), do: @default_timeout_ms
 
-  defp start_timer(ms, ref) when is_integer(ms),
+  defp normalize_output_bytes_max(n) when is_integer(n) and n > 0, do: n
+
+  defp normalize_output_bytes_max(_) do
+    SuperPi.Config.get(:command_runner_output_bytes_max, @default_output_bytes_max)
+  end
+
+  defp start_timer(ms, ref) when is_integer(ms) and ms > 0,
     do: Clock.send_after(self(), {:cmd_timeout, ref}, ms)
 
-  defp collect(port, os_pid, ref, acc) do
+  defp collect(port, os_pid, ref, chunks, bytes, bytes_max) do
     receive do
       {^port, {:data, data}} ->
-        collect(port, os_pid, ref, acc <> data)
+        next_bytes = bytes + byte_size(data)
+
+        if next_bytes > bytes_max do
+          kill_process_tree(os_pid)
+          close(port)
+          {:error, :output_limit_exceeded}
+        else
+          collect(port, os_pid, ref, [data | chunks], next_bytes, bytes_max)
+        end
 
       {^port, {:exit_status, status}} ->
-        {:ok, %{exit: status, out: acc}}
+        out = chunks |> Enum.reverse() |> IO.iodata_to_binary()
+        {:ok, %{exit: status, out: out}}
 
       {:cmd_timeout, ^ref} ->
         kill_process_tree(os_pid)

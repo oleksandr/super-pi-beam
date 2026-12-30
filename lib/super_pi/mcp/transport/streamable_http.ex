@@ -84,9 +84,18 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     end
   end
 
+  @in_flight_requests_max 64
+  @legacy_queue_max 256
+
   @impl true
-  def send_message(%{mode: :legacy_connecting} = state, message),
-    do: %{state | queue: state.queue ++ [message]}
+  def send_message(%{mode: :legacy_connecting} = state, message) do
+    if length(state.queue) >= @legacy_queue_max do
+      Logger.warning("[MCP] Dropping message for #{state.url}: legacy_connecting queue full")
+      state
+    else
+      %{state | queue: state.queue ++ [message]}
+    end
+  end
 
   def send_message(state, message) do
     state =
@@ -233,16 +242,29 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     ctx = context(state)
     # Requests run side by side, but a request waits for the notifications sent before it:
     # `notifications/initialized` must reach the server before the first `tools/list`.
-    earlier = Map.values(state.acks)
+    if map_size(state.tasks) >= @in_flight_requests_max do
+      Logger.warning("[MCP] Dropping POST for #{state.url}: in-flight request limit reached")
+      state
+    else
+      earlier = Map.values(state.acks)
 
-    {pid, ref} =
-      spawn_monitor(fn ->
-        await_exit(earlier)
-        run_post(owner, ctx, message)
-      end)
+      case start_supervised_task(fn ->
+             await_exit(earlier)
+             run_post(owner, ctx, message)
+           end) do
+        {:ok, pid} ->
+          ref = Process.monitor(pid)
+          acks = if request?(message), do: state.acks, else: Map.put(state.acks, ref, pid)
+          %{state | tasks: Map.put(state.tasks, ref, pid), acks: acks}
 
-    acks = if request?(message), do: state.acks, else: Map.put(state.acks, ref, pid)
-    %{state | tasks: Map.put(state.tasks, ref, pid), acks: acks}
+        {:error, reason} ->
+          Logger.warning(
+            "[MCP] Failed to start supervised POST for #{state.url}: #{inspect(reason)}"
+          )
+
+          state
+      end
+    end
   end
 
   defp await_exit(pids) do
@@ -618,15 +640,12 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
   defp start_supervised_task(fun) when is_function(fun, 0) do
     if Process.whereis(SuperPi.ToolTaskSupervisor) do
       try do
-        case Task.Supervisor.start_child(SuperPi.ToolTaskSupervisor, fun) do
-          {:ok, pid} -> {:ok, pid}
-          {:error, _reason} -> {:ok, spawn(fun)}
-        end
+        Task.Supervisor.start_child(SuperPi.ToolTaskSupervisor, fun)
       catch
-        :exit, _ -> {:ok, spawn(fun)}
+        :exit, reason -> {:error, {:supervisor_exit, reason}}
       end
     else
-      {:ok, spawn(fun)}
+      {:error, :supervisor_unavailable}
     end
   end
 

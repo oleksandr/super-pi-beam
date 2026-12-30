@@ -43,11 +43,13 @@ defmodule SuperPi.Durable.Storage do
     # `nil` for an outermost commit. A commit inside another one belongs to the outer transaction:
     # it keeps the outer cache keys, drains nothing, and leaves the broadcast to the outer commit.
     outer_keys = Process.get(:super_pi_tx_doc_keys)
+    outer_writes = Process.get(:super_pi_tx_cache_writes)
 
     items_to_drain =
       if outer_keys, do: [], else: pending_items(Keyword.get(commit_opts, :drain, :all))
 
     Process.put(:super_pi_tx_doc_keys, [])
+    Process.put(:super_pi_tx_cache_writes, outer_writes || %{})
 
     try do
       Repo.transaction(
@@ -67,21 +69,27 @@ defmodule SuperPi.Durable.Storage do
       )
     rescue
       e ->
-        discard_tx_cache(items_to_drain, outer_keys)
+        discard_tx_cache(items_to_drain, outer_keys, outer_writes)
         reraise e, __STACKTRACE__
     catch
       kind, reason ->
-        discard_tx_cache(items_to_drain, outer_keys)
+        discard_tx_cache(items_to_drain, outer_keys, outer_writes)
         :erlang.raise(kind, reason, __STACKTRACE__)
     else
       {:ok, res} ->
         keys = Process.get(:super_pi_tx_doc_keys, [])
+        writes = Process.get(:super_pi_tx_cache_writes, %{})
 
         if outer_keys do
           # The outer transaction decides: it drops these keys when it rolls back, and tells the
           # other nodes when it commits.
           Process.put(:super_pi_tx_doc_keys, keys ++ outer_keys)
+          Process.put(:super_pi_tx_cache_writes, writes)
         else
+          # Publish committed cache entries only after the transaction has committed, preventing
+          # concurrent readers from observing uncommitted (dirty) writes.
+          Doc.commit_tx_cache(writes)
+
           Enum.each(items_to_drain, fn {key, val} ->
             case :ets.lookup(:super_pi_deferred_pending, key) do
               [{^key, ^val}] -> :ets.delete(:super_pi_deferred_pending, key)
@@ -92,27 +100,27 @@ defmodule SuperPi.Durable.Storage do
           # The commit is done, so other nodes may now drop their cached copies.
           SuperPi.Durable.DocCache.broadcast(keys)
           Process.delete(:super_pi_tx_doc_keys)
+          Process.delete(:super_pi_tx_cache_writes)
         end
 
         res
 
       {:error, reason} ->
-        discard_tx_cache(items_to_drain, outer_keys)
+        discard_tx_cache(items_to_drain, outer_keys, outer_writes)
         {:error, reason}
     end
   end
 
-  # A rolled-back transaction wrote cache entries that the database does not have. Drop them. A
-  # drained document is still staged (only a commit removes it), and its staged value is the one
-  # to show, so the overlay goes back.
-  defp discard_tx_cache(drained, outer_keys) do
-    Enum.each(Process.get(:super_pi_tx_doc_keys, []), fn cache_key ->
-      :ets.delete(:super_pi_doc_cache, cache_key)
-    end)
-
-    if outer_keys,
-      do: Process.put(:super_pi_tx_doc_keys, outer_keys),
-      else: Process.delete(:super_pi_tx_doc_keys)
+  # A rolled-back transaction kept its cache writes in the process dictionary, so `:super_pi_doc_cache`
+  # was never polluted. Restore any outer transaction state and re-pin drained overlays.
+  defp discard_tx_cache(drained, outer_keys, outer_writes) do
+    if outer_keys do
+      Process.put(:super_pi_tx_doc_keys, outer_keys)
+      Process.put(:super_pi_tx_cache_writes, outer_writes || %{})
+    else
+      Process.delete(:super_pi_tx_doc_keys)
+      Process.delete(:super_pi_tx_cache_writes)
+    end
 
     Enum.each(drained, fn {{scope_kind, scope_id, kind, doc_key} = key, _value} ->
       with [{_, current}] <- :ets.lookup(:super_pi_deferred_pending, key) do
