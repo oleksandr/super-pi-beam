@@ -52,8 +52,11 @@ defmodule SuperPi.Auth do
       token when is_binary(token) and token != "" ->
         [{token, "token:" <> fingerprint(token)}]
 
-      _ ->
+      "" ->
         []
+
+      other ->
+        raise ArgumentError, "invalid gateway token entry: #{inspect(other)}"
     end)
     |> Map.new()
   end

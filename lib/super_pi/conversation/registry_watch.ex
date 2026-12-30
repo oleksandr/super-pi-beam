@@ -19,6 +19,7 @@ defmodule SuperPi.Conversation.RegistryWatch do
   require Logger
 
   @default_timeout_ms 5_000
+  @waiters_max 10_000
 
   @doc false
   def child_spec(opts) do
@@ -71,13 +72,18 @@ defmodule SuperPi.Conversation.RegistryWatch do
 
   @impl GenServer
   def handle_call({:await, kind, key, pid, timeout}, from, state) do
-    if satisfied?(kind, state.registry, key, pid, nil) do
-      {:reply, :ok, state}
-    else
-      ref = make_ref()
-      SuperPi.Clock.send_after(self(), {:expire, ref}, timeout)
-      waiter = %{from: from, kind: kind, key: key, pid: pid}
-      {:noreply, %{state | waiters: Map.put(state.waiters, ref, waiter)}}
+    cond do
+      satisfied?(kind, state.registry, key, pid, nil) ->
+        {:reply, :ok, state}
+
+      map_size(state.waiters) >= @waiters_max ->
+        {:reply, :timeout, state}
+
+      true ->
+        ref = make_ref()
+        timer_ref = SuperPi.Clock.send_after(self(), {:expire, ref}, timeout)
+        waiter = %{from: from, kind: kind, key: key, pid: pid, timer_ref: timer_ref}
+        {:noreply, %{state | waiters: Map.put(state.waiters, ref, waiter)}}
     end
   end
 
@@ -115,7 +121,11 @@ defmodule SuperPi.Conversation.RegistryWatch do
         w.key == key and satisfied?(w.kind, state.registry, key, w.pid, gone)
       end)
 
-    Enum.each(done, fn {_ref, %{from: from}} -> GenServer.reply(from, :ok) end)
+    Enum.each(done, fn {_ref, %{from: from, timer_ref: timer_ref}} ->
+      if timer_ref, do: Process.cancel_timer(timer_ref)
+      GenServer.reply(from, :ok)
+    end)
+
     %{state | waiters: Map.new(waiting)}
   end
 

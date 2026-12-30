@@ -264,13 +264,21 @@ defmodule SuperPi.Web.Fetch do
        %{state | stop: {:encoding, "Cannot decode the response body: #{inspect(e.original)}."}}}
   end
 
-  # One `safeInflate` call yields at most 16 KiB, so the loop checks the cap after
-  # every step and a bomb never materializes.
-  defp inflate(state, z, data) do
+  @inflate_steps_max 10_000
+
+  # One `safeInflate` call yields at most 16 KiB, so the loop checks the cap and step fuel after
+  # every step and neither a zip bomb nor a zero-output stream can spin indefinitely.
+  defp inflate(state, z, data), do: inflate(state, z, data, @inflate_steps_max)
+
+  defp inflate(state, _z, _data, 0) do
+    {:halt, %{state | stop: {:encoding, "Compressed response exceeded inflate step limit."}}}
+  end
+
+  defp inflate(state, z, data, steps_remaining) do
     case :zlib.safeInflate(z, data) do
       {:continue, out} ->
         case take(state, out) do
-          {:cont, state} -> inflate(state, z, [])
+          {:cont, state} -> inflate(state, z, [], steps_remaining - 1)
           halted -> halted
         end
 

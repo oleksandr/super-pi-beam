@@ -52,14 +52,19 @@ defmodule SuperPi.Workers.MemoryHarvestWorker do
             ~s(Reply {"facts": []} when nothing is worth keeping.)
 
   @impl Oban.Worker
+  def timeout(_job), do: 180_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{
         args:
           %{"conversation_id" => conversation_id, "head_entry_id" => head_id, "entry_ids" => ids} =
             args
-      }) do
+      })
+      when is_list(ids) do
     scope = {Map.get(args, "scope_kind", "owner"), Map.get(args, "scope_id", "")}
+    bounded_ids = Enum.take(ids, -200)
 
-    case transcript(ids) do
+    case transcript(bounded_ids) do
       "" ->
         :ok
 

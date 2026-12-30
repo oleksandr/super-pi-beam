@@ -93,14 +93,21 @@ defmodule SuperPi.Memory.Search do
   def run(scope, query, opts \\ []) do
     words = if is_binary(query), do: query_words(query), else: []
     topic = opts |> Keyword.get(:topic) |> topic_word()
-    limit = opts |> Keyword.get(:limit, 8) |> max(1) |> min(25)
+    limit = clamp_limit(Keyword.get(opts, :limit, 8))
 
     if words == [] and is_nil(topic) do
       {:error, :empty_query}
     else
       {backend, degraded, raw} = candidates(scope, words, topic, max(limit * 4, 20))
       ids = Enum.map(raw, &elem(&1, 0))
-      notes = Map.new(Repo.all(from(m in Memory, where: m.id in ^ids)), &{&1.id, &1})
+
+      notes =
+        if ids == [] do
+          %{}
+        else
+          Map.new(Repo.all(from(m in Memory, where: m.id in ^ids)), &{&1.id, &1})
+        end
+
       max_raw = raw |> Enum.map(&elem(&1, 1)) |> Enum.max(fn -> 0 end)
 
       entries =
@@ -112,6 +119,9 @@ defmodule SuperPi.Memory.Search do
       {:ok, %{backend: backend.name(), degraded: degraded, words: words, results: results}}
     end
   end
+
+  defp clamp_limit(n) when is_integer(n), do: n |> max(1) |> min(25)
+  defp clamp_limit(_), do: 8
 
   defp topic_word(topic) when is_binary(topic) do
     case M.normalize_topics([topic]) do

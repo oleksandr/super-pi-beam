@@ -747,8 +747,9 @@ defmodule SuperPi.Plugins.Permissions do
     real_target = real_path(path)
     real_root = real_path(root)
 
-    real_root == "/" or real_target == real_root or
-      String.starts_with?(real_target, real_root <> "/")
+    real_target != "" and real_root != "" and
+      (real_root == "/" or real_target == real_root or
+         String.starts_with?(real_target, real_root <> "/"))
   end
 
   defp real_path(path) when is_binary(path) do
@@ -772,7 +773,9 @@ defmodule SuperPi.Plugins.Permissions do
 
     case File.read_link(candidate) do
       {:ok, _target} when hops <= 0 ->
-        join_resolved([name | resolved]) <> maybe_rest(rest)
+        # Fail closed on symlink loop exhaustion so `within?/2` never treats an unresolved
+        # loop inside the workspace as safe.
+        ""
 
       {:ok, target} ->
         # An absolute target starts with "/", which resets `resolved`. A relative one continues
@@ -783,9 +786,6 @@ defmodule SuperPi.Plugins.Permissions do
         walk(rest, [name | resolved], hops)
     end
   end
-
-  defp maybe_rest([]), do: ""
-  defp maybe_rest(rest), do: "/" <> Path.join(rest)
 
   defp join_resolved(resolved), do: resolved |> Enum.reverse() |> Path.join()
 end

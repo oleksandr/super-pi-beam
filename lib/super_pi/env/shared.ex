@@ -42,10 +42,12 @@ defmodule SuperPi.Env.Shared do
   @impl true
   defdelegate exec_command(cmd, args \\ [], opts \\ []), to: Local
 
-  @doc "Key of the advisory lock for a path: a signed 64-bit integer from a hash of the path."
+  @doc "Key of the advisory lock for a path: a signed 64-bit integer from a hash of the canonical path."
   def lock_key(path) do
+    canonical = SuperPi.Env.FileLock.canonicalize_path(path)
+
     <<key::signed-64, _rest::binary>> =
-      :crypto.hash(:md5, "super_pi_shared_file:" <> Path.expand(path))
+      :crypto.hash(:md5, "super_pi_shared_file:" <> canonical)
 
     key
   end

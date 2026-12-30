@@ -1025,29 +1025,32 @@ defmodule SuperPi.Gateway.Router do
     rstate = Renderer.OpenAI.init(id: cmpl_id, created: created, model: model)
     first_chunk = Renderer.OpenAI.role_chunk(rstate)
 
-    conn =
-      case send_chunks(conn, [first_chunk]) do
-        {:ok, updated_conn} -> updated_conn
-        :error -> conn
-      end
+    case send_chunks(conn, [first_chunk]) do
+      {:ok, conn} ->
+        # Launch turn asynchronously
+        task =
+          Task.Supervisor.async_nolink(SuperPi.ToolTaskSupervisor, fn ->
+            Machine.safe_submit(pid, user_prompt,
+              mode: :queue,
+              timeout: @stream_turn_timeout_ms,
+              otel_ctx: otel_ctx,
+              request_id: request_id
+            )
+          end)
 
-    # Launch turn asynchronously
-    task =
-      Task.Supervisor.async_nolink(SuperPi.ToolTaskSupervisor, fn ->
-        Machine.safe_submit(pid, user_prompt,
-          mode: :queue,
-          timeout: @stream_turn_timeout_ms,
-          otel_ctx: otel_ctx,
-          request_id: request_id
-        )
-      end)
+        try do
+          deadline_ms = SuperPi.Clock.monotonic_ms() + @stream_turn_timeout_ms
+          stream_sse_loop(conn, conv_id, task.ref, rstate, pid, deadline_ms)
+        after
+          # Always unsubscribe immediately so subsequent turns on this connection never multiply deltas
+          Event.unsubscribe(conv_id)
+          flush_stale_mailbox(conv_id)
+        end
 
-    try do
-      stream_sse_loop(conn, conv_id, task.ref, rstate, pid)
-    after
-      # Always unsubscribe immediately so subsequent turns on this connection never multiply deltas
-      Event.unsubscribe(conv_id)
-      flush_stale_mailbox(conv_id)
+      :error ->
+        Event.unsubscribe(conv_id)
+        flush_stale_mailbox(conv_id)
+        conn
     end
   end
 
@@ -1060,10 +1063,15 @@ defmodule SuperPi.Gateway.Router do
     |> send_chunked(200)
   end
 
-  defp flush_stale_mailbox(conv_id) do
+  @drain_steps_max 1_000
+
+  defp flush_stale_mailbox(conv_id), do: flush_stale_mailbox(conv_id, @drain_steps_max)
+  defp flush_stale_mailbox(_conv_id, 0), do: :ok
+
+  defp flush_stale_mailbox(conv_id, remaining) do
     receive do
-      {:conversation_event, ^conv_id, _} -> flush_stale_mailbox(conv_id)
-      {:conversation_state, ^conv_id, _} -> flush_stale_mailbox(conv_id)
+      {:conversation_event, ^conv_id, _} -> flush_stale_mailbox(conv_id, remaining - 1)
+      {:conversation_state, ^conv_id, _} -> flush_stale_mailbox(conv_id, remaining - 1)
     after
       0 -> :ok
     end
@@ -1071,14 +1079,16 @@ defmodule SuperPi.Gateway.Router do
 
   # Events become chunks through `SuperPi.Event.Renderer.OpenAI`. A write error means the client left,
   # so the turn is cancelled (TCP is the backpressure).
-  defp stream_sse_loop(conn, conv_id, task_ref, rstate, pid) do
+  defp stream_sse_loop(conn, conv_id, task_ref, rstate, pid, deadline_ms) do
+    wait_ms = max(deadline_ms - SuperPi.Clock.monotonic_ms(), 0)
+
     receive do
       {:conversation_event, ^conv_id, %{} = wire} ->
         {chunks, rstate} = Renderer.OpenAI.render(Event.from_wire(wire), rstate)
 
         case send_chunks(conn, chunks) do
           {:ok, updated_conn} ->
-            stream_sse_loop(updated_conn, conv_id, task_ref, rstate, pid)
+            stream_sse_loop(updated_conn, conv_id, task_ref, rstate, pid, deadline_ms)
 
           :error ->
             Machine.cancel(pid)
@@ -1099,10 +1109,11 @@ defmodule SuperPi.Gateway.Router do
         Logger.warning("[Gateway] ⚠️ Turn ##{conv_id} worker task terminated: #{inspect(reason)}")
         send_sse_turn_error(conn, rstate, "Worker crashed: #{inspect(reason)}")
 
-      _other ->
-        stream_sse_loop(conn, conv_id, task_ref, rstate, pid)
+      other ->
+        Logger.debug("[Gateway] SSE loop ignoring unexpected message: #{inspect(other)}")
+        stream_sse_loop(conn, conv_id, task_ref, rstate, pid, deadline_ms)
     after
-      @stream_turn_timeout_ms ->
+      wait_ms ->
         Logger.warning("[Gateway] ⏱️ Turn ##{conv_id} hit 300s timeout, closing SSE stream")
         drain_and_finish_sse(conn, conv_id, rstate)
     end
@@ -1147,18 +1158,23 @@ defmodule SuperPi.Gateway.Router do
   end
 
   # After the turn ends, text that is still queued is sent. Other events are dropped.
-  defp drain_mailbox_deltas(conn, conv_id, rstate) do
+  defp drain_mailbox_deltas(conn, conv_id, rstate),
+    do: drain_mailbox_deltas(conn, conv_id, rstate, @drain_steps_max)
+
+  defp drain_mailbox_deltas(conn, _conv_id, _rstate, 0), do: conn
+
+  defp drain_mailbox_deltas(conn, conv_id, rstate, remaining) do
     receive do
       {:conversation_event, ^conv_id, %{"type" => "text_delta"} = wire} ->
         {chunks, rstate} = Renderer.OpenAI.render(Event.from_wire(wire), rstate)
 
         case send_chunks(conn, chunks) do
-          {:ok, next_conn} -> drain_mailbox_deltas(next_conn, conv_id, rstate)
+          {:ok, next_conn} -> drain_mailbox_deltas(next_conn, conv_id, rstate, remaining - 1)
           :error -> conn
         end
 
       {:conversation_event, ^conv_id, _} ->
-        drain_mailbox_deltas(conn, conv_id, rstate)
+        drain_mailbox_deltas(conn, conv_id, rstate, remaining - 1)
     after
       0 -> conn
     end

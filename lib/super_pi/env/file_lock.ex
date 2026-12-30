@@ -7,7 +7,9 @@ defmodule SuperPi.Env.FileLock do
   without lost updates or race conditions.
   """
 
-  use GenServer
+  use GenServer, restart: :temporary
+
+  @idle_timeout_ms 60_000
 
   @doc """
   Executes `fun.()` inside the exclusive lock for `{env_id, path}`.
@@ -19,15 +21,27 @@ defmodule SuperPi.Env.FileLock do
   end
 
   def with_lock(env_id, path, timeout, fun)
-      when is_binary(env_id) and is_binary(path) and is_integer(timeout) and is_function(fun, 0) do
+      when is_binary(env_id) and is_binary(path) and is_integer(timeout) and timeout > 0 and
+             is_function(fun, 0) do
     canonical = canonicalize_path(path)
-    lock_pid = ensure_lock_server!(env_id, canonical)
+    call_with_retry(env_id, canonical, timeout, fun, 1)
+  end
 
-    try do
-      GenServer.call(lock_pid, {:run_exclusive, fun}, timeout)
-    catch
-      :exit, {:timeout, _} ->
-        {:error, :lock_timeout}
+  defp call_with_retry(env_id, canonical, timeout, fun, retries) do
+    case ensure_lock_server(env_id, canonical) do
+      {:ok, lock_pid} ->
+        try do
+          GenServer.call(lock_pid, {:run_exclusive, fun}, timeout)
+        catch
+          :exit, {:timeout, _} ->
+            {:error, :lock_timeout}
+
+          :exit, {reason, _} when reason in [:noproc, :normal] and retries > 0 ->
+            call_with_retry(env_id, canonical, timeout, fun, retries - 1)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -75,7 +89,12 @@ defmodule SuperPi.Env.FileLock do
 
   @impl true
   def init(state) do
-    {:ok, state}
+    {:ok, state, @idle_timeout_ms}
+  end
+
+  @impl true
+  def handle_info(:timeout, state) do
+    {:stop, :normal, state}
   end
 
   @impl true
@@ -91,13 +110,13 @@ defmodule SuperPi.Env.FileLock do
 
     case result do
       {:ok, val} ->
-        {:reply, val, state}
+        {:reply, val, state, @idle_timeout_ms}
 
       {:exception, e, stack} ->
-        {:reply, {:error, {:exception, Exception.message(e), stack}}, state}
+        {:reply, {:error, {:exception, Exception.message(e), stack}}, state, @idle_timeout_ms}
 
       {:caught, kind, reason} ->
-        {:reply, {:error, {kind, reason}}, state}
+        {:reply, {:error, {kind, reason}}, state, @idle_timeout_ms}
     end
   end
 
@@ -105,17 +124,18 @@ defmodule SuperPi.Env.FileLock do
     {:via, Registry, {SuperPi.Registry, {:file_lock, env_id, canonical_path}}}
   end
 
-  defp ensure_lock_server!(env_id, canonical_path) do
+  defp ensure_lock_server(env_id, canonical_path) do
     case Registry.lookup(SuperPi.Registry, {:file_lock, env_id, canonical_path}) do
       [{pid, _}] ->
-        pid
+        {:ok, pid}
 
       [] ->
         spec = {__MODULE__, {env_id, canonical_path}}
 
         case DynamicSupervisor.start_child(SuperPi.FileLockSupervisor, spec) do
-          {:ok, pid} -> pid
-          {:error, {:already_started, pid}} -> pid
+          {:ok, pid} -> {:ok, pid}
+          {:error, {:already_started, pid}} -> {:ok, pid}
+          {:error, reason} -> {:error, reason}
         end
     end
   end

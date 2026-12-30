@@ -22,10 +22,10 @@ defmodule SuperPi.AI.OpenAIAuthTest do
     api_key = System.get_env("OPENAI_API_KEY")
     Enum.each(@keys, &Application.delete_env(:super_pi, &1))
     System.delete_env("OPENAI_API_KEY")
-    :ets.delete_all_objects(Auth)
+    Auth.clear_cache()
 
     on_exit(fn ->
-      :ets.delete_all_objects(Auth)
+      Auth.clear_cache()
 
       Enum.each(saved, fn
         {key, {:ok, value}} -> Application.put_env(:super_pi, key, value)
@@ -177,7 +177,7 @@ defmodule SuperPi.AI.OpenAIAuthTest do
 
     # Even if an expired entry is still present in ETS, Auth.token never returns it.
     expired_at = Clock.monotonic_ms() - 1
-    :ets.insert(Auth, {expiring_cmd, "stale-token", expired_at, 0})
+    Auth.put_cache_entry(expiring_cmd, "stale-token", expired_at, 0)
     File.write!(expiring_cmd <> ".value", "renewed-token")
     assert {:ok, "renewed-token"} = Auth.token(expiring_cmd)
   end
@@ -222,7 +222,7 @@ defmodule SuperPi.AI.OpenAIAuthTest do
               StreamData.list_of(StreamData.integer(1..6), min_length: 1, max_length: 10),
             max_runs: 15
           ) do
-      :ets.delete_all_objects(Auth)
+      Auth.clear_cache()
       Application.put_env(:super_pi, :openai_auth_cache_entries_max, max_entries)
 
       for idx <- sequence do

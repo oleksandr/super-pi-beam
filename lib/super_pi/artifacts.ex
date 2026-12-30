@@ -58,7 +58,9 @@ defmodule SuperPi.Artifacts do
   def list(conversation_id), do: store().list(conversation_id)
 
   @spec delete(integer(), String.t()) :: :ok | {:error, term()}
-  def delete(conversation_id, name), do: store().delete(conversation_id, name)
+  def delete(conversation_id, name) do
+    if valid_name?(name), do: store().delete(conversation_id, name), else: {:error, :invalid_name}
+  end
 
   @doc "Tool specifications for the three artifact tools."
   def tool_specs do

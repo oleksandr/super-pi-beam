@@ -20,6 +20,9 @@ defmodule SuperPi.Workers.GenerationWakeWorker do
   alias SuperPi.Harness
 
   @impl Oban.Worker
+  def timeout(_job), do: 60_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{args: %{"task_id" => task_id} = args}) do
     task = SuperPi.Repo.get(SuperPi.Durable.Schemas.Task, task_id)
     job_wake_at = Map.get(args, "wake_at")
@@ -90,6 +93,9 @@ defmodule SuperPi.Workers.CompactionWorker do
     unique: [period: 60, keys: [:conversation_id]]
 
   @impl Oban.Worker
+  def timeout(_job), do: 180_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{args: %{"conversation_id" => conv_id} = args}) do
     opts =
       case Map.get(args, "keep_recent_tokens") do
@@ -114,6 +120,9 @@ defmodule SuperPi.Workers.VerificationWorker do
   Oban worker in `:verification` queue for `after_run` (`runEndTask`) verification jobs.
   """
   use Oban.Worker, queue: :verification, max_attempts: 2
+
+  @impl Oban.Worker
+  def timeout(_job), do: 60_000
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"task_id" => task_id, "conversation_id" => conv_id}}) do

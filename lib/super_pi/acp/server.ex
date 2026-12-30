@@ -479,7 +479,12 @@ defmodule SuperPi.ACP.Server do
     Enum.find_value(st.sessions, fn {id, s} -> match?(%{ref: ^ref}, s.prompt) && id end)
   end
 
-  defp drain_events(st) do
+  @drain_events_max 1_000
+
+  defp drain_events(st), do: drain_events(st, @drain_events_max)
+  defp drain_events(st, 0), do: st
+
+  defp drain_events(st, remaining) do
     receive do
       {:conversation_event, conv_id, wire} ->
         st =
@@ -488,7 +493,7 @@ defmodule SuperPi.ACP.Server do
             session_id -> handle_event(session_id, Event.from_wire(wire), st)
           end
 
-        drain_events(st)
+        drain_events(st, remaining - 1)
     after
       0 -> st
     end

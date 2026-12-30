@@ -13,6 +13,8 @@ defmodule SuperPi.Env.Local do
   alias SuperPi.Env.{FileLock, SandboxRunner}
 
   @default_env_id "local"
+  @file_bytes_max 10 * 1024 * 1024
+  @scan_file_bytes_max 2 * 1024 * 1024
 
   @impl true
   def id, do: @default_env_id
@@ -20,15 +22,14 @@ defmodule SuperPi.Env.Local do
   @impl true
   def read_file(path, opts \\ []) when is_binary(path) do
     SandboxRunner.run_isolated(fn ->
-      case File.read(Path.expand(path)) do
-        {:ok, content} ->
-          offset = Keyword.get(opts, :offset, 1)
-          limit = Keyword.get(opts, :limit)
-          safe_content = ensure_valid_utf8(content)
-          {:ok, slice_lines(safe_content, offset, limit)}
+      expanded = Path.expand(path)
 
-        {:error, reason} ->
-          {:error, reason}
+      with :ok <- check_file_size(expanded, @file_bytes_max),
+           {:ok, content} <- File.read(expanded) do
+        offset = Keyword.get(opts, :offset, 1)
+        limit = Keyword.get(opts, :limit)
+        safe_content = ensure_valid_utf8(content)
+        {:ok, slice_lines(safe_content, offset, limit)}
       end
     end)
     |> unwrap_sandbox()
@@ -57,46 +58,53 @@ defmodule SuperPi.Env.Local do
     expanded = Path.expand(path)
 
     FileLock.with_lock(env_id, expanded, fn ->
-      case File.read(expanded) do
-        {:ok, content} ->
-          parts = String.split(content, old_text)
-          count = length(parts) - 1
+      with :ok <- check_file_size(expanded, @file_bytes_max),
+           {:ok, content} <- File.read(expanded) do
+        parts = String.split(content, old_text)
+        count = length(parts) - 1
 
-          if count == 0 do
-            {:error, :target_not_found}
-          else
-            updated = Enum.join(parts, new_text)
+        if count == 0 do
+          {:error, :target_not_found}
+        else
+          updated = Enum.join(parts, new_text)
 
-            case atomic_write(expanded, updated) do
-              :ok -> {:ok, %{replacements: count}}
-              {:error, reason} -> {:error, reason}
-            end
+          case atomic_write(expanded, updated) do
+            :ok -> {:ok, %{replacements: count}}
+            {:error, reason} -> {:error, reason}
+          end
+        end
+      end
+    end)
+  end
+
+  defp check_file_size(path, max_bytes) do
+    case File.stat(path) do
+      {:ok, %File.Stat{size: size}} when size > max_bytes -> {:error, :file_too_large}
+      {:ok, _stat} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp atomic_write(path, content) do
+    dir = Path.dirname(path)
+
+    with :ok <- File.mkdir_p(dir) do
+      tmp = Path.join(dir, ".#{Path.basename(path)}.tmp.#{SuperPi.Id.unique()}")
+
+      case File.write(tmp, content) do
+        :ok ->
+          case File.rename(tmp, path) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              File.rm(tmp)
+              {:error, reason}
           end
 
         {:error, reason} ->
           {:error, reason}
       end
-    end)
-  end
-
-  defp atomic_write(path, content) do
-    dir = Path.dirname(path)
-    File.mkdir_p!(dir)
-    tmp = Path.join(dir, ".#{Path.basename(path)}.tmp.#{SuperPi.Id.unique()}")
-
-    case File.write(tmp, content) do
-      :ok ->
-        case File.rename(tmp, path) do
-          :ok ->
-            :ok
-
-          {:error, reason} ->
-            File.rm(tmp)
-            {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
@@ -135,41 +143,43 @@ defmodule SuperPi.Env.Local do
           {:ok, rel_files} = list_files(root_dir, opts)
           expanded_root = Path.expand(root_dir)
 
-          matches =
-            Enum.reduce_while(rel_files, [], fn rel_path, acc ->
+          {matches_rev, _count} =
+            Enum.reduce_while(rel_files, {[], 0}, fn rel_path, {acc_rev, count} ->
               full = Path.join(expanded_root, rel_path)
 
-              case File.read(full) do
-                {:ok, bin} ->
-                  if String.valid?(bin) do
-                    file_matches =
-                      bin
-                      |> String.split("\n")
-                      |> Enum.with_index(1)
-                      |> Enum.reduce([], fn {line, line_no}, m_acc ->
-                        if Regex.match?(regex, line) do
-                          [%{path: rel_path, line: line_no, text: line} | m_acc]
-                        else
-                          m_acc
-                        end
-                      end)
-                      |> Enum.reverse()
+              with :ok <- check_file_size(full, @scan_file_bytes_max),
+                   {:ok, bin} <- File.read(full),
+                   true <- String.valid?(bin) do
+                {next_rev, next_count} =
+                  bin
+                  |> String.split("\n")
+                  |> Enum.with_index(1)
+                  |> Enum.reduce_while({acc_rev, count}, fn {line, line_no}, {m_acc, m_cnt} ->
+                    if Regex.match?(regex, line) do
+                      entry = %{path: rel_path, line: line_no, text: line}
 
-                    combined = acc ++ file_matches
-
-                    if length(combined) >= max_matches do
-                      {:halt, Enum.take(combined, max_matches)}
+                      if m_cnt + 1 >= max_matches do
+                        {:halt, {[entry | m_acc], m_cnt + 1}}
+                      else
+                        {:cont, {[entry | m_acc], m_cnt + 1}}
+                      end
                     else
-                      {:cont, combined}
+                      {:cont, {m_acc, m_cnt}}
                     end
-                  else
-                    {:cont, acc}
-                  end
+                  end)
 
+                if next_count >= max_matches do
+                  {:halt, {next_rev, next_count}}
+                else
+                  {:cont, {next_rev, next_count}}
+                end
+              else
                 _ ->
-                  {:cont, acc}
+                  {:cont, {acc_rev, count}}
               end
             end)
+
+          matches = Enum.reverse(matches_rev)
 
           {:ok, matches}
 

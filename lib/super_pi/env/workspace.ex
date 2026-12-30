@@ -256,7 +256,7 @@ defmodule SuperPi.Env.Workspace do
         kept ++ extra
 
       {:error, _} ->
-        tools
+        []
     end
   end
 

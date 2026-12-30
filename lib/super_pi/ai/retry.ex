@@ -56,7 +56,10 @@ defmodule SuperPi.AI.Retry do
   (see `retry_after_ms/1`). Options `:base_ms` and `:cap_ms` replace the configured values.
   """
   @spec backoff_ms(non_neg_integer(), non_neg_integer(), keyword()) :: non_neg_integer()
-  def backoff_ms(attempt, floor_ms \\ 0, opts \\ []) when attempt >= 0 do
+  def backoff_ms(attempt, floor_ms \\ 0, opts \\ [])
+      when is_integer(attempt) and attempt >= 0 and is_integer(floor_ms) and floor_ms >= 0 and
+             is_list(opts) do
+    opts = Keyword.validate!(opts, [:base_ms, :cap_ms])
     base = Keyword.get_lazy(opts, :base_ms, fn -> config(:llm_retry_base_ms, 2_000) end)
     cap = Keyword.get_lazy(opts, :cap_ms, fn -> config(:llm_retry_cap_ms, 60_000) end)
 
@@ -72,7 +75,7 @@ defmodule SuperPi.AI.Retry do
   @spec retry_after_ms(Req.Response.t()) :: non_neg_integer()
   def retry_after_ms(%Req.Response{} = resp) do
     with [value | _] <- Req.Response.get_header(resp, "retry-after"),
-         {seconds, _} when seconds >= 0 <- Integer.parse(String.trim(value)) do
+         {seconds, ""} when seconds >= 0 <- Integer.parse(String.trim(value)) do
       min(seconds * 1_000, config(:llm_retry_cap_ms, 60_000))
     else
       _ -> 0

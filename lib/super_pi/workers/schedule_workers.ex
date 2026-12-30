@@ -12,6 +12,9 @@ defmodule SuperPi.Workers.ScheduleTickWorker do
   alias SuperPi.Clock
 
   @impl Oban.Worker
+  def timeout(_job), do: 60_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{} = job) do
     # The minute the job was scheduled for, not the time it ran: a late tick still fires the
     # right minute.
@@ -40,6 +43,9 @@ defmodule SuperPi.Workers.ScheduleRunWorker do
   require Logger
 
   @impl Oban.Worker
+  def timeout(_job), do: 60_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
     case SuperPi.Schedule.run(args) do
       {:ok, _} -> :ok
@@ -56,6 +62,14 @@ defmodule SuperPi.Workers.ScheduleRunWorker do
 
     if attempt >= max,
       do: SuperPi.Schedule.record_failure(id, "could not start the run: #{inspect(reason)}")
+
+    {:error, reason}
+  end
+
+  defp fail(%Oban.Job{attempt: attempt, max_attempts: max}, reason) do
+    Logger.warning(
+      "[Schedule] run job failed without schedule_id (attempt #{attempt}/#{max}): #{inspect(reason)}"
+    )
 
     {:error, reason}
   end

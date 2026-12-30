@@ -50,14 +50,23 @@ defmodule SuperPi.Plugins.InlineBash do
 
   def on_input(_text, _ctx), do: :continue
 
+  @expansions_max 16
+
   defp expand_inline_patterns(text, ws, timeout_ms, max_bytes) do
-    do_expand(text, 0, "", ws, timeout_ms, max_bytes)
+    text
+    |> do_expand(0, [], ws, timeout_ms, max_bytes, @expansions_max)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
   end
 
-  defp do_expand(text, pos, acc, ws, timeout_ms, max_bytes) do
+  defp do_expand(text, pos, acc, _ws, _timeout_ms, _max_bytes, remaining) when remaining <= 0 do
+    [binary_part(text, pos, byte_size(text) - pos) | acc]
+  end
+
+  defp do_expand(text, pos, acc, ws, timeout_ms, max_bytes, remaining) do
     case :binary.match(text, "!{", [{:scope, {pos, byte_size(text) - pos}}]) do
       :nomatch ->
-        acc <> binary_part(text, pos, byte_size(text) - pos)
+        [binary_part(text, pos, byte_size(text) - pos) | acc]
 
       {match_pos, 2} ->
         prefix = binary_part(text, pos, match_pos - pos)
@@ -67,10 +76,27 @@ defmodule SuperPi.Plugins.InlineBash do
             cmd = binary_part(text, match_pos + 2, end_pos - match_pos - 2)
             trimmed_cmd = String.trim(cmd)
             replacement = execute_inline_command(trimmed_cmd, ws, timeout_ms, max_bytes)
-            do_expand(text, end_pos + 1, acc <> prefix <> replacement, ws, timeout_ms, max_bytes)
+
+            do_expand(
+              text,
+              end_pos + 1,
+              [replacement, prefix | acc],
+              ws,
+              timeout_ms,
+              max_bytes,
+              remaining - 1
+            )
 
           :error ->
-            do_expand(text, match_pos + 2, acc <> prefix <> "!{", ws, timeout_ms, max_bytes)
+            do_expand(
+              text,
+              match_pos + 2,
+              ["!{", prefix | acc],
+              ws,
+              timeout_ms,
+              max_bytes,
+              remaining
+            )
         end
     end
   end

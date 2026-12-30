@@ -17,6 +17,7 @@ defmodule SuperPi.AI.Providers.HTTP do
 
   # The idle limit of one read. The whole call has its own deadline in the conversation machine.
   @default_timeout 120_000
+  @error_body_bytes_max 64 * 1024
 
   @spec stream(atom(), String.t(), String.t(), list(), map(), keyword()) ::
           {:ok, map()} | {:retry_after, non_neg_integer()} | {:error, term()}
@@ -64,36 +65,46 @@ defmodule SuperPi.AI.Providers.HTTP do
     {events, next} = StreamNormalizer.feed_chunk(st, chunk)
     Enum.each(events, on_delta)
 
-    # Newest first; `finish/5` reverses once.
     resp
     |> Req.Response.put_private(:normalizer, next)
-    |> Req.Response.put_private(
-      :events_rev,
-      Enum.reverse(events, Req.Response.get_private(resp, :events_rev, []))
-    )
+    |> track_markers(events)
   end
 
   defp feed(resp, chunk, _init, _on_delta) do
-    Req.Response.put_private(resp, :raw, Req.Response.get_private(resp, :raw, "") <> chunk)
+    raw = Req.Response.get_private(resp, :raw, "")
+
+    if byte_size(raw) >= @error_body_bytes_max do
+      resp
+    else
+      remaining = @error_body_bytes_max - byte_size(raw)
+      part = if byte_size(chunk) > remaining, do: binary_part(chunk, 0, remaining), else: chunk
+      Req.Response.put_private(resp, :raw, raw <> part)
+    end
+  end
+
+  defp track_markers(resp, events) do
+    Enum.reduce(events, resp, fn
+      {:error, err}, acc ->
+        if is_nil(Req.Response.get_private(acc, :stream_error)),
+          do: Req.Response.put_private(acc, :stream_error, err),
+          else: acc
+
+      {:done, done}, acc ->
+        Req.Response.put_private(acc, :stream_done, done)
+
+      _other, acc ->
+        acc
+    end)
   end
 
   defp finish(provider, model, resp, init, on_delta, attempt) do
     st = Req.Response.get_private(resp, :normalizer, init)
     {flushed, final} = StreamNormalizer.flush(st)
     Enum.each(flushed, on_delta)
-    events = Enum.reverse(Req.Response.get_private(resp, :events_rev, []), flushed)
+    resp = track_markers(resp, flushed)
 
-    error =
-      Enum.find_value(events, fn
-        {:error, err} -> err
-        _ -> nil
-      end)
-
-    done =
-      Enum.find_value(Enum.reverse(events), fn
-        {:done, d} -> d
-        _ -> nil
-      end)
+    error = Req.Response.get_private(resp, :stream_error)
+    done = Req.Response.get_private(resp, :stream_done)
 
     case {error, done} do
       {%{retryable: true} = err, _} ->

@@ -62,6 +62,8 @@ defmodule SuperPi.AI.GeminiClient do
     end
   end
 
+  @error_body_bytes_max 64 * 1024
+
   defp stream_generate(payload, key, opts) do
     model = normalize_gemini_model(Map.get(payload, :model, @default_gemini_model))
     on_delta = Keyword.get(opts, :on_delta, fn _ev -> :ok end)
@@ -76,6 +78,7 @@ defmodule SuperPi.AI.GeminiClient do
       Req.post(url,
         headers: headers,
         json: body,
+        retry: false,
         receive_timeout: 60_000,
         into: stream_chunk_handler(normalizer_init, on_delta)
       )
@@ -85,22 +88,48 @@ defmodule SuperPi.AI.GeminiClient do
 
   defp stream_chunk_handler(normalizer_init, on_delta) do
     fn {:data, chunk}, {req, resp} ->
-      st = Req.Response.get_private(resp, :normalizer, normalizer_init)
-      {events, next_st} = StreamNormalizer.feed_chunk(st, chunk)
-      Enum.each(events, on_delta)
-
-      # Newest first; reversed once when the stream ends.
-      events_rev = Enum.reverse(events, Req.Response.get_private(resp, :events_rev, []))
-      raw_chunks = Req.Response.get_private(resp, :raw_chunks, "") <> chunk
-
       resp =
-        resp
-        |> Req.Response.put_private(:normalizer, next_st)
-        |> Req.Response.put_private(:events_rev, events_rev)
-        |> Req.Response.put_private(:raw_chunks, raw_chunks)
+        if resp.status == 200 do
+          st = Req.Response.get_private(resp, :normalizer, normalizer_init)
+          {events, next_st} = StreamNormalizer.feed_chunk(st, chunk)
+          Enum.each(events, on_delta)
+
+          resp
+          |> Req.Response.put_private(:normalizer, next_st)
+          |> track_stream_markers(events)
+        else
+          append_error_raw(resp, chunk)
+        end
 
       {:cont, {req, resp}}
     end
+  end
+
+  defp append_error_raw(resp, chunk) do
+    raw = Req.Response.get_private(resp, :raw_chunks, "")
+
+    if byte_size(raw) >= @error_body_bytes_max do
+      resp
+    else
+      remaining = @error_body_bytes_max - byte_size(raw)
+      part = if byte_size(chunk) > remaining, do: binary_part(chunk, 0, remaining), else: chunk
+      Req.Response.put_private(resp, :raw_chunks, raw <> part)
+    end
+  end
+
+  defp track_stream_markers(resp, events) do
+    Enum.reduce(events, resp, fn
+      {:error, err}, acc ->
+        if is_nil(Req.Response.get_private(acc, :stream_error)),
+          do: Req.Response.put_private(acc, :stream_error, err),
+          else: acc
+
+      {:done, done}, acc ->
+        Req.Response.put_private(acc, :stream_done, done)
+
+      _other, acc ->
+        acc
+    end)
   end
 
   defp handle_generate_response(
@@ -138,26 +167,12 @@ defmodule SuperPi.AI.GeminiClient do
     st = Req.Response.get_private(resp, :normalizer, normalizer_init)
     {flush_evs, final_st} = StreamNormalizer.flush(st)
     Enum.each(flush_evs, on_delta)
-    events = Enum.reverse(Req.Response.get_private(resp, :events_rev, []), flush_evs)
+    resp = track_stream_markers(resp, flush_evs)
 
-    error = find_stream_error(events)
-    done = find_stream_done(events)
+    error = Req.Response.get_private(resp, :stream_error)
+    done = Req.Response.get_private(resp, :stream_done)
 
     build_stream_result(error, done, model, final_st.usage, attempt)
-  end
-
-  defp find_stream_error(events) do
-    Enum.find_value(events, fn
-      {:error, err} -> err
-      _ -> nil
-    end)
-  end
-
-  defp find_stream_done(events) do
-    Enum.find_value(Enum.reverse(events), fn
-      {:done, done} -> done
-      _ -> nil
-    end)
   end
 
   defp build_stream_result(%{retryable: true}, _done, _model, _usage, attempt) do

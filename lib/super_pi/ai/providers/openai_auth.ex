@@ -17,6 +17,16 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 
+  @doc false
+  def clear_cache do
+    GenServer.call(__MODULE__, :clear_cache, 5_000)
+  end
+
+  @doc false
+  def put_cache_entry(command, token, expires_at_ms, seq) do
+    GenServer.call(__MODULE__, {:put_cache_entry, command, token, expires_at_ms, seq}, 5_000)
+  end
+
   def token(command) when is_binary(command) do
     case lookup_cached(command, Clock.monotonic_ms()) do
       {:ok, token} ->
@@ -30,11 +40,21 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   @impl true
   def init(:ok) do
-    table = :ets.new(@cache_table, [:named_table, :public, :set, {:read_concurrency, true}])
+    table = :ets.new(@cache_table, [:named_table, :protected, :set, {:read_concurrency, true}])
     {:ok, %{table: table, seq: 0}}
   end
 
   @impl true
+  def handle_call(:clear_cache, _from, state) do
+    :ets.delete_all_objects(state.table)
+    {:reply, :ok, %{state | seq: 0}}
+  end
+
+  def handle_call({:put_cache_entry, command, token, expires_at_ms, seq}, _from, state) do
+    :ets.insert(state.table, {command, token, expires_at_ms, seq})
+    {:reply, :ok, state}
+  end
+
   def handle_call({:token, command}, _from, state) do
     case lookup_cached(command, Clock.monotonic_ms()) do
       {:ok, token} ->

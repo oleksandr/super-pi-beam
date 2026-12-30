@@ -19,8 +19,15 @@ defmodule SuperPi.Repo do
   @spec active_repo() :: module()
   def active_repo do
     case Application.get_env(:super_pi, :storage_backend, :sqlite) do
-      :postgres -> SuperPi.Repo.Postgres
-      _ -> SuperPi.Repo.SQLite
+      :postgres ->
+        SuperPi.Repo.Postgres
+
+      :sqlite ->
+        SuperPi.Repo.SQLite
+
+      other ->
+        raise ArgumentError,
+              "unsupported :storage_backend #{inspect(other)} (expected :sqlite or :postgres)"
     end
   end
 

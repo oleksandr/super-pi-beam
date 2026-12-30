@@ -27,6 +27,9 @@ defmodule SuperPi.Workers.InvariantWorker do
   def cron, do: "*/10 * * * *"
 
   @impl Oban.Worker
+  def timeout(_job), do: 120_000
+
+  @impl Oban.Worker
   def perform(%Oban.Job{}) do
     case Invariants.check() do
       [] ->

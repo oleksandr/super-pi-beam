@@ -258,12 +258,19 @@ defmodule SuperPi.Env.SandboxRunner do
   defp parse_exit_status(s) when is_integer(s), do: s
   defp parse_exit_status(_), do: 1
 
+  @spill_bytes_max 64 * 1024 * 1024
+
   defp append_output_chunk(acc, data, spill_limit) when is_binary(data) do
     new_bytes = acc.bytes + byte_size(data)
 
     cond do
       acc.spilled_path != nil ->
-        IO.binwrite(acc.spill_io, data)
+        if acc.bytes < @spill_bytes_max do
+          remaining = @spill_bytes_max - acc.bytes
+          chunk = if byte_size(data) > remaining, do: binary_part(data, 0, remaining), else: data
+          IO.binwrite(acc.spill_io, chunk)
+        end
+
         %{acc | bytes: new_bytes}
 
       new_bytes > spill_limit ->

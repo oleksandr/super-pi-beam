@@ -126,8 +126,12 @@ defmodule SuperPi.Gateway.Sessions do
             from(s in Row, order_by: [asc: s.last_used_at, asc: s.id], limit: ^over, select: s.id)
           )
 
-        {n, _} = Repo.delete_all(from(s in Row, where: s.id in ^ids))
-        n
+        ids
+        |> Enum.chunk_every(500)
+        |> Enum.reduce(0, fn chunk, acc ->
+          {n, _} = Repo.delete_all(from(s in Row, where: s.id in ^chunk))
+          acc + n
+        end)
       else
         0
       end
