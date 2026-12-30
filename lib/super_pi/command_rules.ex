@@ -66,8 +66,7 @@ defmodule SuperPi.CommandRules do
       when is_list(prefixes) and length(prefixes) in 1..20 and namespace in @namespaces do
     cond do
       not Enum.all?(prefixes, &valid_prefix?/1) ->
-        {:error,
-         "Use command prefixes as lists of literal words, for example [\"git\", \"diff\"]."}
+        {:error, "Use command prefixes as lists of literal words, for example [\"git\", \"diff\"]."}
 
       not Enum.all?(prefixes, &valid_for?(namespace, &1)) ->
         {:error,

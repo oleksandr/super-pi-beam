@@ -27,8 +27,7 @@ defmodule SuperPi.Durable.InvariantsTest do
   end
 
   defp result(conv, id),
-    do:
-      append(conv, %{"role" => "tool", "tool_call_id" => id, "name" => "read", "content" => "ok"})
+    do: append(conv, %{"role" => "tool", "tool_call_id" => id, "name" => "read", "content" => "ok"})
 
   defp task(conv, status) do
     {:ok, created} = TaskEngine.create_task(conv.id, "pi.generation", %{})

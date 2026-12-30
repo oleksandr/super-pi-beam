@@ -237,8 +237,7 @@ defmodule SuperPi.Memory.Index do
       "- #{line(topic, 40)} (#{length(members)}, updated #{date(hd(members).updated_at)}): "
 
     {entries_rev, _} =
-      Enum.reduce_while(Enum.with_index(members), {[], byte_size(prefix)}, fn {m, i},
-                                                                              {acc, size} ->
+      Enum.reduce_while(Enum.with_index(members), {[], byte_size(prefix)}, fn {m, i}, {acc, size} ->
         entry = "#{line(m.title, 80)} [#{m.slug}]"
         rest = length(members) - i
 

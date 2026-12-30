@@ -175,8 +175,7 @@ defmodule SuperPi.Web.Fetch do
         url: uri,
         headers: [
           {"user-agent", @user_agent},
-          {"accept",
-           "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5"},
+          {"accept", "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5"},
           {"accept-encoding", "gzip, deflate"}
         ],
         redirect: false,

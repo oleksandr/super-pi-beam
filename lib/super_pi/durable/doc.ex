@@ -111,13 +111,15 @@ defmodule SuperPi.Durable.Doc do
           existing
       end
 
-    {prev_value, deltas_since_base} = reconstruct_doc_value(doc.id, nil)
-    is_first = prev_value == nil
-
-    is_base =
-      is_first or doc.history_policy == "latest" or deltas_since_base + 1 >= checkpoint_every
-
-    ops = if is_base, do: [], else: compute_ops(prev_value, new_value)
+    {is_base, ops} =
+      if doc.history_policy == "latest" do
+        {true, []}
+      else
+        {prev_value, deltas_since_base} = reconstruct_doc_value(doc.id, nil)
+        is_first = prev_value == nil
+        base? = is_first or deltas_since_base + 1 >= checkpoint_every
+        {base?, if(base?, do: [], else: compute_ops(prev_value, new_value))}
+      end
 
     %DocumentRevision{}
     |> DocumentRevision.changeset(%{
@@ -356,20 +358,38 @@ defmodule SuperPi.Durable.Doc do
     end
   end
 
+  @ancestry_depth_max 128
+
   # A fork sees its parent only up to the fork entry. Parent writes after that
   # entry (but before the fork was created) are not part of the fork's history,
   # so the lookup seq is clamped to the fork entry's seq.
   defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq) do
-    case Repo.get(Conversation, conversation_id) do
-      nil ->
-        {conversation_id, at_seq}
+    resolve_ancestor_conversation_at_seq(conversation_id, at_seq, @ancestry_depth_max, MapSet.new())
+  end
 
-      %Conversation{created_seq: created_seq, parent_conversation_id: parent_id} = conv
-      when not is_nil(parent_id) and at_seq < created_seq ->
-        resolve_ancestor_conversation_at_seq(parent_id, min(at_seq, fork_entry_seq(conv, at_seq)))
+  defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq, 0, _visited),
+    do: {conversation_id, at_seq}
 
-      _ ->
-        {conversation_id, at_seq}
+  defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq, depth_remaining, visited) do
+    if MapSet.member?(visited, conversation_id) do
+      {conversation_id, at_seq}
+    else
+      case Repo.get(Conversation, conversation_id) do
+        nil ->
+          {conversation_id, at_seq}
+
+        %Conversation{created_seq: created_seq, parent_conversation_id: parent_id} = conv
+        when not is_nil(parent_id) and at_seq < created_seq ->
+          resolve_ancestor_conversation_at_seq(
+            parent_id,
+            min(at_seq, fork_entry_seq(conv, at_seq)),
+            depth_remaining - 1,
+            MapSet.put(visited, conversation_id)
+          )
+
+        _ ->
+          {conversation_id, at_seq}
+      end
     end
   end
 
@@ -398,41 +418,67 @@ defmodule SuperPi.Durable.Doc do
   end
 
   defp reconstruct_doc_value(document_id, max_seq) do
-    revs_query =
+    base_query =
       from(r in DocumentRevision,
-        where: r.document_id == ^document_id,
-        order_by: [asc: r.seq, asc: r.id]
+        where: r.document_id == ^document_id and r.is_checkpoint_base == true,
+        order_by: [desc: r.seq, desc: r.id],
+        limit: 1
       )
 
-    revs_query =
-      if is_integer(max_seq) do
-        from(r in revs_query, where: r.seq <= ^max_seq)
-      else
-        revs_query
-      end
+    base_query =
+      if is_integer(max_seq),
+        do: from(r in base_query, where: r.seq <= ^max_seq),
+        else: base_query
 
-    revs = Repo.all(revs_query)
+    case Repo.one(base_query) do
+      %DocumentRevision{} = base_rev ->
+        deltas_query =
+          from(r in DocumentRevision,
+            where:
+              r.document_id == ^document_id and
+                (r.seq > ^base_rev.seq or (r.seq == ^base_rev.seq and r.id > ^base_rev.id)),
+            order_by: [asc: r.seq, asc: r.id]
+          )
 
-    case split_from_last_base(revs) do
-      {nil, []} ->
-        {nil, 0}
+        deltas_query =
+          if is_integer(max_seq),
+            do: from(r in deltas_query, where: r.seq <= ^max_seq),
+            else: deltas_query
 
-      {base_rev, delta_revs} ->
+        delta_revs = Repo.all(deltas_query)
+
         final_val =
           Enum.reduce(delta_revs, base_rev.value || %{}, fn rev, acc ->
             apply_ops(acc, Map.get(rev.ops, "ops", []))
           end)
 
         {final_val, length(delta_revs)}
-    end
-  end
 
-  defp split_from_last_base([]), do: {nil, []}
+      nil ->
+        # Fallback if a legacy document has revisions without a checkpoint base marker.
+        revs_query =
+          from(r in DocumentRevision,
+            where: r.document_id == ^document_id,
+            order_by: [asc: r.seq, asc: r.id]
+          )
 
-  defp split_from_last_base(revs) do
-    case Enum.split_while(Enum.reverse(revs), fn r -> not r.is_checkpoint_base end) do
-      {deltas_rev, [base | _older]} -> {base, Enum.reverse(deltas_rev)}
-      {deltas_rev, []} -> {hd(Enum.reverse(deltas_rev)), tl(Enum.reverse(deltas_rev))}
+        revs_query =
+          if is_integer(max_seq),
+            do: from(r in revs_query, where: r.seq <= ^max_seq),
+            else: revs_query
+
+        case Repo.all(revs_query) do
+          [] ->
+            {nil, 0}
+
+          [first | delta_revs] ->
+            final_val =
+              Enum.reduce(delta_revs, first.value || %{}, fn rev, acc ->
+                apply_ops(acc, Map.get(rev.ops, "ops", []))
+              end)
+
+            {final_val, length(delta_revs)}
+        end
     end
   end
 

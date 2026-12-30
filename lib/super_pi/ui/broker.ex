@@ -93,9 +93,7 @@ defmodule SuperPi.UI.Broker do
           flush(monitor)
         end
 
-      SuperPi.Event.publish(
-        SuperPi.Event.ui_resolved(conversation_id, request_id, outcome(result))
-      )
+      SuperPi.Event.publish(SuperPi.Event.ui_resolved(conversation_id, request_id, outcome(result)))
 
       result
     else

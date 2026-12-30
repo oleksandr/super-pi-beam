@@ -90,8 +90,7 @@ defmodule SuperPi.Plugins.Scheduler do
                 "prompt" => %{"type" => "string", "description" => "What to do on each run."},
                 "cron" => %{
                   "type" => "string",
-                  "description" =>
-                    "Cron expression, for example '0 7 * * 1-5' (weekdays at 07:00)."
+                  "description" => "Cron expression, for example '0 7 * * 1-5' (weekdays at 07:00)."
                 },
                 "timezone" => %{
                   "type" => "string",

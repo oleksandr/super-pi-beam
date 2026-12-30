@@ -77,7 +77,6 @@ defmodule SuperPi.Plugins.Approvals do
 
     sections = Enum.reject(agent["systemSections"] || [], &(&1["id"] == "approvals"))
 
-    {:ok,
-     Map.put(agent, "systemSections", sections ++ [%{"id" => "approvals", "content" => text}])}
+    {:ok, Map.put(agent, "systemSections", sections ++ [%{"id" => "approvals", "content" => text}])}
   end
 end

@@ -202,9 +202,7 @@ defmodule SuperPi.AGUITest do
     end
 
     property "coalescing keeps the text of any delta sequence and merges neighbours" do
-      check all(
-              deltas <- list_of(string(:printable, min_length: 1), min_length: 1, max_length: 20)
-            ) do
+      check all(deltas <- list_of(string(:printable, min_length: 1), min_length: 1, max_length: 20)) do
         raw = render(Enum.map(deltas, &Event.text_delta(1, 5, 0, &1)))
         merged = AGUI.coalesce(raw)
 

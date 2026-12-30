@@ -175,8 +175,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
           {output, stderr, status}
 
         {:stderr, data}, {stdout, stderr, status} ->
-          {stdout, String.slice(stderr <> IO.iodata_to_binary(data), 0, @stderr_chars_max),
-           status}
+          {stdout, String.slice(stderr <> IO.iodata_to_binary(data), 0, @stderr_chars_max), status}
 
         {:exit, {:status, status}}, {stdout, stderr, _} ->
           {stdout, stderr, status}

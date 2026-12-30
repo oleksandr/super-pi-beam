@@ -462,7 +462,7 @@ defmodule SuperPi.CLI do
   end
 
   defp stop_machine(conv_id, pid) do
-    GenServer.stop(pid)
+    GenServer.stop(pid, :normal, 5_000)
     SuperPi.Conversation.Locator.await_gone(conv_id, 250)
     :ok
   end
@@ -747,7 +747,7 @@ defmodule SuperPi.CLI do
         {0, OwlTUI.render_status_bar(conv_id)}
       end
 
-    GenServer.stop(rpc_pid)
+    GenServer.stop(rpc_pid, :normal, 5_000)
     res
   end
 

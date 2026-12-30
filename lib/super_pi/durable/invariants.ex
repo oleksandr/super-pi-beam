@@ -563,8 +563,7 @@ defmodule SuperPi.Durable.Invariants do
     existing =
       if ids == [],
         do: MapSet.new(),
-        else:
-          from(t in TaskSchema, where: t.id in ^ids, select: t.id) |> Repo.all() |> MapSet.new()
+        else: from(t in TaskSchema, where: t.id in ^ids, select: t.id) |> Repo.all() |> MapSet.new()
 
     for {id, conv, waiting_on} <- waiting,
         missing <- waiting_ids(waiting_on),

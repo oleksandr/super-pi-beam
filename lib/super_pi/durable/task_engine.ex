@@ -552,8 +552,7 @@ defmodule SuperPi.Durable.TaskEngine do
 
   defp running_reconcile_outcome(%TaskSchema{restart_limit: limit}, next_attempt)
        when next_attempt > limit do
-    {"failed", %{result: %{"error" => "restart_limit_exceeded", "attempts" => next_attempt}},
-     true}
+    {"failed", %{result: %{"error" => "restart_limit_exceeded", "attempts" => next_attempt}}, true}
   end
 
   defp running_reconcile_outcome(%TaskSchema{}, _next_attempt) do

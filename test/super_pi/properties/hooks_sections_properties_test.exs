@@ -27,8 +27,7 @@ defmodule SuperPi.Properties.HooksSectionsTest do
         "p" => %{
           "SessionStart" => [
             %{
-              "command" =>
-                ~s(echo '{"injectSteps":[{"systemMessage":{"systemMessage":"hello"}}]}')
+              "command" => ~s(echo '{"injectSteps":[{"systemMessage":{"systemMessage":"hello"}}]}')
             }
           ]
         }

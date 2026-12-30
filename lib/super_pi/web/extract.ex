@@ -455,10 +455,10 @@ defmodule SuperPi.Web.Extract do
     end
   end
 
-  defp render_node({"table", _, _} = table, ctx, depth) do
+  defp render_node({"table", _, children}, ctx, depth) do
     rows =
-      table
-      |> Floki.find("tr")
+      children
+      |> direct_table_rows()
       |> Enum.map(fn {"tr", _, cells} ->
         cells
         |> Enum.filter(&match?({t, _, _} when t in ["td", "th"], &1))
@@ -494,6 +494,22 @@ defmodule SuperPi.Web.Extract do
 
   defp render_node({_tag, _attrs, children}, ctx, depth), do: render(children, ctx, depth + 1)
   defp render_node(_other, _ctx, _depth), do: ""
+
+  defp direct_table_rows(children) when is_list(children) do
+    Enum.flat_map(children, fn
+      {"tr", _, _} = tr ->
+        [tr]
+
+      {section, _, section_children}
+      when section in ["thead", "tbody", "tfoot"] and is_list(section_children) ->
+        Enum.filter(section_children, &match?({"tr", _, _}, &1))
+
+      _ ->
+        []
+    end)
+  end
+
+  defp direct_table_rows(_), do: []
 
   defp attr(attrs, name) do
     case List.keyfind(attrs, name, 0) do

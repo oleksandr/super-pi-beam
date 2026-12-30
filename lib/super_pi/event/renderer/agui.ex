@@ -344,8 +344,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   defp open_message(st, ev) do
     {id, st} = next_id(st, ev, "msg")
 
-    {[item("TEXT_MESSAGE_START", %{"messageId" => id, "role" => "assistant"})],
-     %{st | message: id}}
+    {[item("TEXT_MESSAGE_START", %{"messageId" => id, "role" => "assistant"})], %{st | message: id}}
   end
 
   defp close_message(%__MODULE__{message: nil} = st), do: {[], st}

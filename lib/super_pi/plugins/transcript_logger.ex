@@ -20,8 +20,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
   def name, do: "JSONL Dual-Write Transcript Logger"
 
   def description,
-    do:
-      "Dual-writes compact and full JSONL conversation transcripts and manages MCP configuration"
+    do: "Dual-writes compact and full JSONL conversation transcripts and manages MCP configuration"
 
   alias SuperPi.Clock
   alias SuperPi.Discovery
@@ -243,8 +242,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
       {:ok, raw} ->
         case JSON.decode(raw) do
           {:ok, map} when is_map(map) ->
-            {:ok,
-             %{valid: true, name: Map.get(map, "name", Path.basename(plugin_dir)), errors: []}}
+            {:ok, %{valid: true, name: Map.get(map, "name", Path.basename(plugin_dir)), errors: []}}
 
           {:ok, _non_map} ->
             {:error, %{valid: false, errors: ["plugin.json must be a JSON object"]}}

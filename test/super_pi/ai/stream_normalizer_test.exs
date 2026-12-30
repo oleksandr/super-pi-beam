@@ -690,6 +690,5 @@ defmodule SuperPi.AI.StreamNormalizerTest do
   defp terminal_frame(:openai), do: "data: [DONE]\n\n"
 
   defp terminal_frame(:google),
-    do:
-      gemini([], %{"candidates" => [%{"content" => %{"parts" => []}, "finishReason" => "STOP"}]})
+    do: gemini([], %{"candidates" => [%{"content" => %{"parts" => []}, "finishReason" => "STOP"}]})
 end

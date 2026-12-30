@@ -23,8 +23,7 @@ defmodule SuperPi.Properties.MemoryTest do
   defp slug, do: map(string([?a..?z, ?0..?9, ?-], min_length: 1, max_length: 20), &("n" <> &1))
 
   defp topics,
-    do:
-      list_of(string([?a..?z, ?-, 0x3040..0x30FF], min_length: 1, max_length: 12), max_length: 3)
+    do: list_of(string([?a..?z, ?-, 0x3040..0x30FF], min_length: 1, max_length: 12), max_length: 3)
 
   defp ts(days_ago), do: DateTime.add(~U[2026-10-30 12:00:00.000000Z], -days_ago * 86_400)
 

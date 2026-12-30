@@ -225,8 +225,8 @@ defmodule SuperPi.MCP.HTTPPlug do
         kind ->
           case Server.handle_mcp_line(JSON.encode!(message), state) do
             {:reply, reply, state} ->
-              {if(kind == :request or invalid?(reply), do: [reply | replies], else: replies),
-               state, ended?}
+              {if(kind == :request or invalid?(reply), do: [reply | replies], else: replies), state,
+               ended?}
 
             {:noreply, state} ->
               {replies, state, ended?}

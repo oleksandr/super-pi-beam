@@ -119,9 +119,7 @@ defmodule SuperPi.Durable.TaskEngineTest do
         children =
           for {outcome, idx} <- Enum.with_index(child_outcomes, 1) do
             {:ok, child} =
-              TaskEngine.create_task(conv.id, "pi.tool", %{"idx" => idx},
-                owner_task_id: parent.id
-              )
+              TaskEngine.create_task(conv.id, "pi.tool", %{"idx" => idx}, owner_task_id: parent.id)
 
             {:ok, child} = TaskEngine.start_task(child.id)
             {child, outcome}
@@ -286,8 +284,7 @@ defmodule SuperPi.Durable.TaskEngineTest do
     end
 
     defp set_owner(task, owner),
-      do:
-        Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [owner_node: owner])
+      do: Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [owner_node: owner])
 
     # A process that claims the task and holds the lease, as a machine does. It runs `op` when the
     # test sends `:go`, and reports the result, or `{:exit, reason}` when the process is fenced.

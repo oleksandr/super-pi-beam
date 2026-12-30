@@ -35,9 +35,7 @@ defmodule SuperPi.Artifacts.Ecto do
         ) != nil
 
       count =
-        Repo.one(
-          from(a in Row, where: a.conversation_id == ^conversation_id, select: count(a.id))
-        )
+        Repo.one(from(a in Row, where: a.conversation_id == ^conversation_id, select: count(a.id)))
 
       if not existing? and count >= SuperPi.Artifacts.max_count() do
         Repo.active_repo().rollback({:too_many, SuperPi.Artifacts.max_count()})

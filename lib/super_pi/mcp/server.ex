@@ -275,8 +275,7 @@ defmodule SuperPi.MCP.Server do
   end
 
   defp dispatch("resources/read", params, id, state) when not is_map(params) do
-    {:reply, jsonrpc_error(id, -32602, "Invalid params: resources/read requires an object"),
-     state}
+    {:reply, jsonrpc_error(id, -32602, "Invalid params: resources/read requires an object"), state}
   end
 
   defp dispatch("resources/read", %{"uri" => uri}, id, state) when is_binary(uri) do
@@ -546,8 +545,7 @@ defmodule SuperPi.MCP.Server do
       },
       %{
         "name" => "edit",
-        "description" =>
-          "Perform exact string replacement in a file under safe FileLock isolation",
+        "description" => "Perform exact string replacement in a file under safe FileLock isolation",
         "inputSchema" => %{
           "type" => "object",
           "properties" => %{

@@ -1072,9 +1072,7 @@ defmodule SuperPi.Conversation.Machine do
     usage = Map.get(assistant_msg, "usage") || %{}
 
     with {:ok, totals} <- record_usage!(next_data.conversation_id, usage) do
-      Event.publish(
-        Event.usage_updated(next_data.conversation_id, next_data.turn_task_id, totals)
-      )
+      Event.publish(Event.usage_updated(next_data.conversation_id, next_data.turn_task_id, totals))
     end
 
     # `after_response` runs before tool dispatch: what it returns is stored and dispatched.
@@ -1678,6 +1676,8 @@ defmodule SuperPi.Conversation.Machine do
 
     log_metadata = Logger.metadata()
     otel_ctx = SuperPi.Telemetry.current_ctx()
+    tool_executor = data.tool_executor
+    extensions = active_extensions(data)
 
     task =
       SandboxRunner.start_owned(fn ->
@@ -1685,7 +1685,8 @@ defmodule SuperPi.Conversation.Machine do
         SuperPi.Telemetry.attach(otel_ctx)
 
         run_tool_pipeline(
-          data,
+          tool_executor,
+          extensions,
           tool_id,
           tool_name,
           validated_args,
@@ -1752,7 +1753,8 @@ defmodule SuperPi.Conversation.Machine do
   # of either hook (see `Extension.Violation`) ends the task. The machine records a crashed tool
   # result and the turn goes on: the plugin cannot reach the machine from there.
   defp run_tool_pipeline(
-         data,
+         tool_executor,
+         extensions,
          tool_id,
          tool_name,
          args,
@@ -1766,7 +1768,7 @@ defmodule SuperPi.Conversation.Machine do
              SuperPi.Telemetry.attach(otel_ctx)
 
              SuperPi.Telemetry.tool_span(tool_name, fn ->
-               data.tool_executor.(tool_name, exec_args, ctx)
+               tool_executor.(tool_name, exec_args, ctx)
              end)
            end) do
         {:ok, %{} = res} ->
@@ -1805,12 +1807,9 @@ defmodule SuperPi.Conversation.Machine do
         "structured_output" => nil,
         "details" => %{}
       }
-      |> Map.merge(
-        Extension.run_wrap_tool(active_extensions(data), tool_name, args, core_fn, ctx)
-      )
+      |> Map.merge(Extension.run_wrap_tool(extensions, tool_name, args, core_fn, ctx))
 
-    final_res =
-      Extension.run_after_tool(active_extensions(data), tool_name, args, wrapped_res, ctx)
+    final_res = Extension.run_after_tool(extensions, tool_name, args, wrapped_res, ctx)
 
     if overwritten_keys != [] do
       notice =

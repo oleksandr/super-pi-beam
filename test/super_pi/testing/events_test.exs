@@ -96,8 +96,7 @@ defmodule SuperPi.Testing.EventsTest do
 
   describe "check_grammar/2" do
     defp turn(extra \\ []),
-      do:
-        [wire("turn_started", %{"seq" => 1})] ++ extra ++ [wire("turn_completed", %{"seq" => 2})]
+      do: [wire("turn_started", %{"seq" => 1})] ++ extra ++ [wire("turn_completed", %{"seq" => 2})]
 
     defp call(id, type, turn_id \\ 1),
       do: wire(type, %{"tool_call_id" => id, "turn_id" => turn_id})

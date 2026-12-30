@@ -105,9 +105,7 @@ defmodule SuperPi.CommandApproval do
       end
     else
       false ->
-        error(
-          "A connected permission dialog is required. Chat text alone cannot approve commands."
-        )
+        error("A connected permission dialog is required. Chat text alone cannot approve commands.")
 
       {:error, reason} ->
         error(reason)

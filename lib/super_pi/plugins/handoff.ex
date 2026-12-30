@@ -109,8 +109,7 @@ defmodule SuperPi.Plugins.Handoff do
         ],
         "tools" => SuperPi.Tools.active_llm_tools(),
         "executionMode" => Map.get(parent_agent, "executionMode", "accept-edits"),
-        "dangerouslySkipPermissions" =>
-          Map.get(parent_agent, "dangerouslySkipPermissions") == true
+        "dangerouslySkipPermissions" => Map.get(parent_agent, "dangerouslySkipPermissions") == true
       }
       |> Map.merge(
         Map.take(parent_agent, [

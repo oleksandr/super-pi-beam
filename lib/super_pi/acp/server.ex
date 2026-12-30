@@ -545,8 +545,7 @@ defmodule SuperPi.ACP.Server do
       if ev.type == "mode_changed",
         do: %{
           ev
-          | data:
-              Map.put(ev.data, "configOptions", Session.config_options(session.conversation_id))
+          | data: Map.put(ev.data, "configOptions", Session.config_options(session.conversation_id))
         },
         else: ev
 

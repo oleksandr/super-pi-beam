@@ -138,9 +138,7 @@ defmodule SuperPi.Web.PolicyTest do
       boom = fn _ -> flunk("resolver called for a literal") end
       assert refused?(Policy.check_url("http://127.0.0.1/", resolver: boom))
 
-      assert refused?(
-               Policy.check_url("http://169.254.169.254/latest/meta-data/", resolver: boom)
-             )
+      assert refused?(Policy.check_url("http://169.254.169.254/latest/meta-data/", resolver: boom))
 
       assert refused?(Policy.check_url("http://[::1]/", resolver: boom))
       assert refused?(Policy.check_url("http://[fd00::1]/", resolver: boom))

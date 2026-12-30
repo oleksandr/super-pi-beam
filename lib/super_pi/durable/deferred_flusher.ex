@@ -47,9 +47,7 @@ defmodule SuperPi.Durable.DeferredFlusher do
           Enum.each(keys, &:ets.delete(@pending_ets, &1))
           Doc.cache_invalidate(keys)
 
-          Logger.warning(
-            "[DeferredFlusher] Evicted #{length(keys)} pending entries at cap #{cap}"
-          )
+          Logger.warning("[DeferredFlusher] Evicted #{length(keys)} pending entries at cap #{cap}")
 
         :"$end_of_table" ->
           :ok

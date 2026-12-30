@@ -158,9 +158,7 @@ defmodule SuperPi.WorkspaceTest do
       run(conv, "write", %{"path" => "keep", "content" => "1"}, %{active_task_id: task.id})
       Workspace.cleanup_scratch(conv.id, task.id)
 
-      assert File.exists?(
-               Path.join([base, "scratch", to_string(conv.id), "_conversation", "keep"])
-             )
+      assert File.exists?(Path.join([base, "scratch", to_string(conv.id), "_conversation", "keep"]))
     end
 
     test "a restarted task is told its scratch is new, once" do

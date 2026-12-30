@@ -308,8 +308,7 @@ defmodule SuperPi.Memory do
   end
 
   defp origin_entry_seq(conversation_id) when is_integer(conversation_id),
-    do:
-      Repo.one(from(e in Entry, where: e.conversation_id == ^conversation_id, select: max(e.seq)))
+    do: Repo.one(from(e in Entry, where: e.conversation_id == ^conversation_id, select: max(e.seq)))
 
   defp origin_entry_seq(_), do: nil
 
@@ -331,12 +330,25 @@ defmodule SuperPi.Memory do
       else: base
   end
 
-  defp free_slug(scope, title) do
+  defp free_slug({scope_kind, scope_id}, title) do
     base = slugify(title)
+    prefix = String.slice(base, 0, 60)
+    pattern = prefix <> "-%"
+
+    taken =
+      Repo.all(
+        from(m in Memory,
+          where:
+            m.scope_kind == ^scope_kind and m.scope_id == ^scope_id and
+              (m.slug == ^base or like(m.slug, ^pattern)),
+          select: m.slug
+        )
+      )
+      |> MapSet.new()
 
     Enum.find_value(1..1000, fn i ->
-      candidate = if i == 1, do: base, else: String.slice(base, 0, 60) <> "-#{i}"
-      if get(scope, candidate), do: nil, else: candidate
+      candidate = if i == 1, do: base, else: prefix <> "-#{i}"
+      if MapSet.member?(taken, candidate), do: nil, else: candidate
     end) || raise "no free slug for #{inspect(title)}"
   end
 

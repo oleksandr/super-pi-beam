@@ -106,9 +106,7 @@ defmodule SuperPi.GatewaySessionsTest do
 
       for i <- 1..6,
           do:
-            assert(
-              chat_session("bounded-#{i}-#{System.unique_integer([:positive])}").status == 200
-            )
+            assert(chat_session("bounded-#{i}-#{System.unique_integer([:positive])}").status == 200)
 
       assert SuperPi.Gateway.Sessions.count() == 3
     end

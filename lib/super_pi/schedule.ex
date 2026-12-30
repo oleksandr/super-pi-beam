@@ -500,21 +500,27 @@ defmodule SuperPi.Schedule do
   """
   @spec settle_runs() :: :ok
   def settle_runs do
-    Repo.all(from(s in Schedule, where: not is_nil(s.last_task_id)))
-    |> Enum.each(fn s ->
-      case Repo.get(TaskSchema, s.last_task_id) do
-        nil ->
-          clear_task(s)
+    Repo.all(
+      from(s in Schedule,
+        left_join: t in TaskSchema,
+        on: t.id == s.last_task_id,
+        where: not is_nil(s.last_task_id),
+        limit: ^@tick_batch,
+        select: {s, t}
+      )
+    )
+    |> Enum.each(fn
+      {s, nil} ->
+        clear_task(s)
 
-        %TaskSchema{status: "completed"} ->
-          clear_task(s, consecutive_failures: 0, last_error: nil)
+      {s, %TaskSchema{status: "completed"}} ->
+        clear_task(s, consecutive_failures: 0, last_error: nil)
 
-        %TaskSchema{status: "failed"} = task ->
-          record_failure(s, error_text(task))
+      {s, %TaskSchema{status: "failed"} = task} ->
+        record_failure(s, error_text(task))
 
-        %TaskSchema{} = task ->
-          if TaskSchema.terminal?(task), do: clear_task(s)
-      end
+      {s, %TaskSchema{} = task} ->
+        if TaskSchema.terminal?(task), do: clear_task(s)
     end)
   end
 
@@ -569,8 +575,7 @@ defmodule SuperPi.Schedule do
         "kind" => "schedule_paused",
         "schedule_id" => s.id,
         "name" => s.name,
-        "text" =>
-          "Schedule #{s.id}#{if s.name, do: " (#{s.name})", else: ""} is paused. #{reason}"
+        "text" => "Schedule #{s.id}#{if s.name, do: " (#{s.name})", else: ""} is paused. #{reason}"
       })
     end
 

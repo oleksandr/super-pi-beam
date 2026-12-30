@@ -129,8 +129,7 @@ defmodule SuperPi.Application do
     %{
       id: SuperPi.MachineTree,
       start:
-        {Supervisor, :start_link,
-         [children, [strategy: :rest_for_one, name: SuperPi.MachineTree]]},
+        {Supervisor, :start_link, [children, [strategy: :rest_for_one, name: SuperPi.MachineTree]]},
       type: :supervisor
     }
   end

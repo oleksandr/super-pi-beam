@@ -662,8 +662,7 @@ defmodule SuperPi.Tools do
          "description" => "Execute shell command safely with 4 MiB spill protection"
        }, :direct},
       {%{"name" => "grep", "description" => "Search files by regex pattern"}, :direct},
-      {%{"name" => "find", "description" => "List non-ignored files in a directory tree"},
-       :direct},
+      {%{"name" => "find", "description" => "List non-ignored files in a directory tree"}, :direct},
       {%{"name" => "ls", "description" => "List immediate directory entries"}, :direct},
       {%{
          "name" => "tool_search",

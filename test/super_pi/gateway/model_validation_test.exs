@@ -87,8 +87,7 @@ defmodule SuperPi.Gateway.ModelValidationTest do
 
       def generate(_payload, _opts),
         do:
-          {:ok,
-           %{"role" => "assistant", "content" => [%{"type" => "text", "text" => "from acme"}]}}
+          {:ok, %{"role" => "assistant", "content" => [%{"type" => "text", "text" => "from acme"}]}}
     end
 
     Application.put_env(:super_pi, :providers, [Acme])

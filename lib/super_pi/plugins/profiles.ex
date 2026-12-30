@@ -375,8 +375,7 @@ defmodule SuperPi.Plugins.Profiles do
            PermissionPrompt.ask(ctx, fields) == :allow_once,
          do: :ok,
          else:
-           {:error,
-            "Switch rejected, cancelled or unavailable. The current profile is unchanged."}
+           {:error, "Switch rejected, cancelled or unavailable. The current profile is unchanged."}
     else
       :ok
     end

@@ -221,8 +221,7 @@ defmodule SuperPi.Plugins.HooksTest do
           "p" => %{
             "PostInvocation" => [
               %{
-                "command" =>
-                  "touch #{marker}; echo '{\"terminationBehavior\":\"force_continue\"}'",
+                "command" => "touch #{marker}; echo '{\"terminationBehavior\":\"force_continue\"}'",
                 "timeout" => 1
               }
             ]

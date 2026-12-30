@@ -202,9 +202,7 @@ defmodule SuperPi.Properties.WebPolicyTest do
           ) do
       ips = List.insert_at(public, min(index, length(public)), reserved)
 
-      assert refused?(
-               Policy.check_url("https://multi.example/", resolver: fn _ -> {:ok, ips} end)
-             )
+      assert refused?(Policy.check_url("https://multi.example/", resolver: fn _ -> {:ok, ips} end))
     end
   end
 

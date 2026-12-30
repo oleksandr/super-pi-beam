@@ -221,8 +221,7 @@ defmodule SuperPi.Plugins.PermissionPromptTest do
       Broker.cancel_pending(conv.id)
       assert %{"is_error" => true} = Task.await(task)
 
-      assert_receive {:conversation_event, _,
-                      %{"type" => "ui_resolved", "outcome" => "cancelled"}}
+      assert_receive {:conversation_event, _, %{"type" => "ui_resolved", "outcome" => "cancelled"}}
     end
   end
 

@@ -785,9 +785,7 @@ defmodule SuperPi.Gateway.Router do
       nil ->
         conv = new_conversation(principal)
 
-        Logger.info(
-          "[Gateway] 🆕 Created conversation ##{conv.id} (requested ##{int_id} not found)"
-        )
+        Logger.info("[Gateway] 🆕 Created conversation ##{conv.id} (requested ##{int_id} not found)")
 
         {conv.id, true}
     end

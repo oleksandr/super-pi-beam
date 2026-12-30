@@ -96,8 +96,7 @@ defmodule SuperPi.Gateway.Sessions do
 
     Repo.update_all(
       from(s in Row,
-        where:
-          s.principal == ^principal and s.session_id == ^session_id and s.last_used_at < ^stale
+        where: s.principal == ^principal and s.session_id == ^session_id and s.last_used_at < ^stale
       ),
       set: [last_used_at: now]
     )

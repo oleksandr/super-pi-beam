@@ -58,8 +58,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
 
     @impl GenServer
     def init(opts) do
-      {:ok,
-       %{rules: Keyword.get(opts, :script, []), notify: opts[:notify], calls: [], parked: []}}
+      {:ok, %{rules: Keyword.get(opts, :script, []), notify: opts[:notify], calls: [], parked: []}}
     end
 
     @impl GenServer
