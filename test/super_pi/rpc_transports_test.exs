@@ -122,6 +122,41 @@ defmodule SuperPi.RPCTransportsTest do
       assert first["error"]["code"] == -32700
       assert second["id"] == 5
     end
+
+    test "reads and writes Unicode over default binary stdio under a C locale" do
+      paths = Enum.flat_map(:code.get_path(), fn path -> ["-pa", List.to_string(path)] end)
+
+      script = """
+      :io.setopts(:standard_io, encoding: :latin1)
+      SuperPi.RPC.Server.run_stdio()
+      """
+
+      {:ok, process} =
+        Exile.Process.start_link(
+          [System.find_executable("elixir") | paths ++ ["-e", script]],
+          env: [{"LANG", "C"}, {"LC_ALL", "C"}]
+        )
+
+      id = "café — Привіт 🌻"
+      msg = Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => "unknown." <> id}) <> "\n"
+      :ok = Exile.Process.write(process, msg)
+      :ok = Exile.Process.close_stdin(process)
+      output = read_all_exile(process, "")
+      assert {:ok, 0} = Exile.Process.await_exit(process)
+
+      assert [reply] = String.split(output, "\n", trim: true)
+      assert String.valid?(output)
+      decoded = Jason.decode!(reply)
+      assert decoded["id"] == id
+      assert decoded["error"]["code"] == -32601
+    end
+  end
+
+  defp read_all_exile(process, output) do
+    case Exile.Process.read(process) do
+      {:ok, data} -> read_all_exile(process, output <> IO.iodata_to_binary(data))
+      :eof -> output
+    end
   end
 
   test "a new conversation gets the harness default model, not nil" do

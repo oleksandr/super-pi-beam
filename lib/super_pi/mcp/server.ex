@@ -64,6 +64,10 @@ defmodule SuperPi.MCP.Server do
   Runs the MCP server over standard input and output in a blocking loop.
   """
   def run_stdio do
+    # Ensure Unicode stdio even when launched by an editor with a C/POSIX locale.
+    # Ignore :enotsup so ExUnit's StringIO (capture_io) keeps working in tests.
+    _ = :io.setopts(:standard_io, encoding: :unicode)
+
     IO.stream(:stdio, :line)
     |> Enum.reduce_while(%{}, fn line, state ->
       trimmed = String.trim(line)
