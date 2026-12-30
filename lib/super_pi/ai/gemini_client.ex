@@ -9,7 +9,7 @@ defmodule SuperPi.AI.GeminiClient do
   - Automatically translates tool calls and results between SuperPi standard messages and Gemini `parts`.
   """
 
-  alias SuperPi.AI.{Retry, StreamNormalizer}
+  alias SuperPi.AI.{Retry, StreamNormalizer, ToolSchemas}
 
   @default_gemini_model "gemini-3-flash-preview"
   @api_base "https://generativelanguage.googleapis.com/v1beta/models"
@@ -57,104 +57,131 @@ defmodule SuperPi.AI.GeminiClient do
   """
   def generate(payload, opts \\ []) when is_map(payload) do
     case api_key() do
-      nil ->
-        {:error, :missing_gemini_api_key}
-
-      key ->
-        model = normalize_gemini_model(Map.get(payload, :model, @default_gemini_model))
-        on_delta = Keyword.get(opts, :on_delta, fn _ev -> :ok end)
-        attempt = Keyword.get(opts, :attempt, 0)
-        url = "#{api_base()}/#{model}:streamGenerateContent?alt=sse"
-        headers = [{"x-goog-api-key", key}]
-        body = build_gemini_body(payload)
-
-        normalizer_init = StreamNormalizer.new(:google, model)
-
-        # Use Req with finch/into callback to process SSE chunks live
-        res =
-          Req.post(url,
-            headers: headers,
-            json: body,
-            receive_timeout: 60_000,
-            into: fn {:data, chunk}, {req, resp} ->
-              st = Req.Response.get_private(resp, :normalizer, normalizer_init)
-              {events, next_st} = StreamNormalizer.feed_chunk(st, chunk)
-
-              Enum.each(events, fn ev ->
-                on_delta.(ev)
-              end)
-
-              # Newest first; reversed once when the stream ends.
-              events_rev = Enum.reverse(events, Req.Response.get_private(resp, :events_rev, []))
-
-              resp =
-                resp
-                |> Req.Response.put_private(:normalizer, next_st)
-                |> Req.Response.put_private(:events_rev, events_rev)
-                |> Req.Response.put_private(
-                  :raw_chunks,
-                  Req.Response.get_private(resp, :raw_chunks, "") <> chunk
-                )
-
-              {:cont, {req, resp}}
-            end
-          )
-
-        case res do
-          {:ok, %Req.Response{status: 200} = resp} ->
-            st = Req.Response.get_private(resp, :normalizer, normalizer_init)
-            {flush_evs, final_st} = StreamNormalizer.flush(st)
-            Enum.each(flush_evs, on_delta)
-            events = Enum.reverse(Req.Response.get_private(resp, :events_rev, []), flush_evs)
-
-            error =
-              Enum.find_value(events, fn
-                {:error, err} -> err
-                _ -> nil
-              end)
-
-            done =
-              Enum.find_value(Enum.reverse(events), fn
-                {:done, d} -> d
-                _ -> nil
-              end)
-
-            case {error, done} do
-              {%{retryable: true}, _} ->
-                {:retry_after, Retry.backoff_ms(attempt)}
-
-              # The stream ended before a `finishReason`: the answer may be cut, so retry it.
-              {nil, nil} ->
-                {:retry_after, Retry.backoff_ms(attempt)}
-
-              {nil, done_payload} ->
-                {:ok,
-                 %{
-                   "role" => "assistant",
-                   "provider" => "google",
-                   "model" => model,
-                   "content" => done_payload.content,
-                   "usage" => final_st.usage
-                 }}
-
-              {err, _} ->
-                {:error, err}
-            end
-
-          {:ok, %Req.Response{status: status, body: err_body} = resp} ->
-            if Retry.retryable_status?(status) do
-              {:retry_after, Retry.backoff_ms(attempt, Retry.retry_after_ms(resp))}
-            else
-              raw = Req.Response.get_private(resp, :raw_chunks, "")
-              {:error, {:gemini_http_error, status, err_body, raw}}
-            end
-
-          {:error, exception} ->
-            if Retry.retryable_transport?(exception),
-              do: {:retry_after, Retry.backoff_ms(attempt)},
-              else: {:error, exception}
-        end
+      nil -> {:error, :missing_gemini_api_key}
+      key -> stream_generate(payload, key, opts)
     end
+  end
+
+  defp stream_generate(payload, key, opts) do
+    model = normalize_gemini_model(Map.get(payload, :model, @default_gemini_model))
+    on_delta = Keyword.get(opts, :on_delta, fn _ev -> :ok end)
+    attempt = Keyword.get(opts, :attempt, 0)
+    url = "#{api_base()}/#{model}:streamGenerateContent?alt=sse"
+    headers = [{"x-goog-api-key", key}]
+    body = build_gemini_body(payload)
+    normalizer_init = StreamNormalizer.new(:google, model)
+
+    # Use Req with finch/into callback to process SSE chunks live.
+    res =
+      Req.post(url,
+        headers: headers,
+        json: body,
+        receive_timeout: 60_000,
+        into: stream_chunk_handler(normalizer_init, on_delta)
+      )
+
+    handle_generate_response(res, model, normalizer_init, on_delta, attempt)
+  end
+
+  defp stream_chunk_handler(normalizer_init, on_delta) do
+    fn {:data, chunk}, {req, resp} ->
+      st = Req.Response.get_private(resp, :normalizer, normalizer_init)
+      {events, next_st} = StreamNormalizer.feed_chunk(st, chunk)
+      Enum.each(events, on_delta)
+
+      # Newest first; reversed once when the stream ends.
+      events_rev = Enum.reverse(events, Req.Response.get_private(resp, :events_rev, []))
+      raw_chunks = Req.Response.get_private(resp, :raw_chunks, "") <> chunk
+
+      resp =
+        resp
+        |> Req.Response.put_private(:normalizer, next_st)
+        |> Req.Response.put_private(:events_rev, events_rev)
+        |> Req.Response.put_private(:raw_chunks, raw_chunks)
+
+      {:cont, {req, resp}}
+    end
+  end
+
+  defp handle_generate_response(
+         {:ok, %Req.Response{status: 200} = resp},
+         model,
+         normalizer_init,
+         on_delta,
+         attempt
+       ) do
+    finalize_stream_response(resp, model, normalizer_init, on_delta, attempt)
+  end
+
+  defp handle_generate_response(
+         {:ok, %Req.Response{status: status, body: err_body} = resp},
+         _model,
+         _normalizer_init,
+         _on_delta,
+         attempt
+       ) do
+    if Retry.retryable_status?(status) do
+      {:retry_after, Retry.backoff_ms(attempt, Retry.retry_after_ms(resp))}
+    else
+      raw = Req.Response.get_private(resp, :raw_chunks, "")
+      {:error, {:gemini_http_error, status, err_body, raw}}
+    end
+  end
+
+  defp handle_generate_response({:error, exception}, _model, _normalizer_init, _on_delta, attempt) do
+    if Retry.retryable_transport?(exception),
+      do: {:retry_after, Retry.backoff_ms(attempt)},
+      else: {:error, exception}
+  end
+
+  defp finalize_stream_response(resp, model, normalizer_init, on_delta, attempt) do
+    st = Req.Response.get_private(resp, :normalizer, normalizer_init)
+    {flush_evs, final_st} = StreamNormalizer.flush(st)
+    Enum.each(flush_evs, on_delta)
+    events = Enum.reverse(Req.Response.get_private(resp, :events_rev, []), flush_evs)
+
+    error = find_stream_error(events)
+    done = find_stream_done(events)
+
+    build_stream_result(error, done, model, final_st.usage, attempt)
+  end
+
+  defp find_stream_error(events) do
+    Enum.find_value(events, fn
+      {:error, err} -> err
+      _ -> nil
+    end)
+  end
+
+  defp find_stream_done(events) do
+    Enum.find_value(Enum.reverse(events), fn
+      {:done, done} -> done
+      _ -> nil
+    end)
+  end
+
+  defp build_stream_result(%{retryable: true}, _done, _model, _usage, attempt) do
+    {:retry_after, Retry.backoff_ms(attempt)}
+  end
+
+  # The stream ended before a `finishReason`: the answer may be cut, so retry it.
+  defp build_stream_result(nil, nil, _model, _usage, attempt) do
+    {:retry_after, Retry.backoff_ms(attempt)}
+  end
+
+  defp build_stream_result(nil, done_payload, model, usage, _attempt) do
+    {:ok,
+     %{
+       "role" => "assistant",
+       "provider" => "google",
+       "model" => model,
+       "content" => done_payload.content,
+       "usage" => usage
+     }}
+  end
+
+  defp build_stream_result(err, _done, _model, _usage, _attempt) do
+    {:error, err}
   end
 
   @doc """
@@ -208,63 +235,71 @@ defmodule SuperPi.AI.GeminiClient do
     tool_name_map = build_tool_name_map(messages)
 
     messages
-    |> Enum.reduce([], fn msg, acc ->
-      role = Map.get(msg, "role") || Map.get(msg, :role)
-
-      case to_string(role) do
-        "tool" ->
-          call_id = Map.get(msg, "tool_call_id") || Map.get(msg, :tool_call_id)
-
-          name =
-            Map.get(msg, "name") || Map.get(msg, :name) || Map.get(tool_name_map, call_id, "tool")
-
-          output = Map.get(msg, "content") || Map.get(msg, :content, "")
-          formatted = format_tool_result(output)
-          resp_body = if is_map(output), do: output, else: %{"result" => formatted}
-          part = %{"functionResponse" => %{"name" => name, "response" => resp_body}}
-
-          case acc do
-            [%{"role" => "user", "parts" => existing_parts} = last | rest] ->
-              if Enum.any?(existing_parts, &Map.has_key?(&1, "functionResponse")) do
-                [%{last | "parts" => existing_parts ++ [part]} | rest]
-              else
-                [%{"role" => "user", "parts" => [part]} | acc]
-              end
-
-            _ ->
-              [%{"role" => "user", "parts" => [part]} | acc]
-          end
-
-        _ ->
-          case to_gemini_content(msg) do
-            nil -> acc
-            content -> [content | acc]
-          end
-      end
-    end)
+    |> Enum.reduce([], &accumulate_gemini_content(&1, &2, tool_name_map))
     |> Enum.reverse()
   end
 
+  defp accumulate_gemini_content(msg, acc, tool_name_map) do
+    role = Map.get(msg, "role") || Map.get(msg, :role)
+
+    if to_string(role) == "tool" do
+      part = build_tool_response_part(msg, tool_name_map)
+      prepend_tool_response_part(acc, part)
+    else
+      prepend_non_nil_content(acc, to_gemini_content(msg))
+    end
+  end
+
+  defp build_tool_response_part(msg, tool_name_map) do
+    call_id = Map.get(msg, "tool_call_id") || Map.get(msg, :tool_call_id)
+    name = Map.get(msg, "name") || Map.get(msg, :name) || Map.get(tool_name_map, call_id, "tool")
+    output = Map.get(msg, "content") || Map.get(msg, :content, "")
+    resp_body = if is_map(output), do: output, else: %{"result" => format_tool_result(output)}
+
+    %{"functionResponse" => %{"name" => name, "response" => resp_body}}
+  end
+
+  defp prepend_tool_response_part(
+         [%{"role" => "user", "parts" => existing_parts} = last | rest] = acc,
+         part
+       ) do
+    if Enum.any?(existing_parts, &Map.has_key?(&1, "functionResponse")) do
+      [%{last | "parts" => existing_parts ++ [part]} | rest]
+    else
+      [%{"role" => "user", "parts" => [part]} | acc]
+    end
+  end
+
+  defp prepend_tool_response_part(acc, part) do
+    [%{"role" => "user", "parts" => [part]} | acc]
+  end
+
+  defp prepend_non_nil_content(acc, nil), do: acc
+  defp prepend_non_nil_content(acc, content), do: [content | acc]
+
   defp build_tool_name_map(messages) do
     Enum.reduce(messages, %{}, fn msg, acc ->
-      case Map.get(msg, "content") || Map.get(msg, :content) do
-        blocks when is_list(blocks) ->
-          Enum.reduce(blocks, acc, fn
-            %{"type" => "tool_call", "id" => id, "name" => name}, m_acc when is_binary(id) ->
-              Map.put(m_acc, id, name)
-
-            %{type: "tool_call", id: id, name: name}, m_acc when is_binary(id) ->
-              Map.put(m_acc, id, name)
-
-            _, m_acc ->
-              m_acc
-          end)
-
-        _ ->
-          acc
-      end
+      content = Map.get(msg, "content") || Map.get(msg, :content)
+      collect_tool_names(content, acc)
     end)
   end
+
+  defp collect_tool_names(blocks, acc) when is_list(blocks) do
+    Enum.reduce(blocks, acc, &put_tool_call_name/2)
+  end
+
+  defp collect_tool_names(_other, acc), do: acc
+
+  defp put_tool_call_name(%{"type" => "tool_call", "id" => id, "name" => name}, acc)
+       when is_binary(id) do
+    Map.put(acc, id, name)
+  end
+
+  defp put_tool_call_name(%{type: "tool_call", id: id, name: name}, acc) when is_binary(id) do
+    Map.put(acc, id, name)
+  end
+
+  defp put_tool_call_name(_block, acc), do: acc
 
   defp format_tool_result(output) when is_binary(output), do: output
 
@@ -344,7 +379,7 @@ defmodule SuperPi.AI.GeminiClient do
     %{
       "name" => name,
       "description" => Map.get(tool, "description", "Execute #{name}"),
-      "parameters" => tool |> SuperPi.AI.ToolSchemas.parameters(name) |> to_gemini_schema()
+      "parameters" => tool |> ToolSchemas.parameters(name) |> to_gemini_schema()
     }
   end
 
