@@ -625,6 +625,113 @@ defmodule SuperPi.Durable.TaskEngineTest do
       assert Repo.get!(TaskSchema, parent.id).status == "completed",
              "completing task is never completed after its children settled"
     end
+
+    test "calling reconcile_on_open! twice is idempotent and preserves durable task invariants" do
+      conv = Storage.create_conversation!()
+
+      resumable = running_task(conv, restart_limit: 3)
+      abandoned = running_task(conv, abandon_on_restart: true)
+
+      exhausted = running_task(conv, restart_limit: 1)
+      Repo.update!(Ecto.Changeset.change(exhausted, attempt: 1))
+
+      waiting_parent = running_task(conv)
+
+      {:ok, waiting_child} =
+        TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: waiting_parent.id)
+
+      {:ok, _} = TaskEngine.wait_for_children(waiting_parent.id, [waiting_child.id])
+      Repo.update!(Ecto.Changeset.change(waiting_child, status: "completed"))
+
+      completing_parent = running_task(conv)
+
+      {:ok, completing_child} =
+        TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: completing_parent.id)
+
+      {:ok, _} = TaskEngine.complete_task(completing_parent.id, %{"ok" => true})
+      Repo.update!(Ecto.Changeset.change(completing_child, status: "completed"))
+
+      aborted_completing_parent = running_task(conv)
+
+      {:ok, aborted_completing_child} =
+        TaskEngine.create_task(conv.id, "pi.child", %{},
+          owner_task_id: aborted_completing_parent.id
+        )
+
+      {:ok, _} = TaskEngine.complete_task(aborted_completing_parent.id, %{"ok" => true})
+
+      Repo.update!(Ecto.Changeset.change(aborted_completing_parent, abort_requested: true))
+      Repo.update!(Ecto.Changeset.change(aborted_completing_child, status: "aborted"))
+
+      first_reconciled = TaskEngine.reconcile_on_open!(conv.id)
+      assert Enum.map(first_reconciled, & &1.id) == [resumable.id, abandoned.id, exhausted.id]
+
+      assert Repo.get!(TaskSchema, resumable.id).status == "pending"
+      assert Repo.get!(TaskSchema, resumable.id).attempt == 1
+      assert Repo.get!(TaskSchema, abandoned.id).status == "cancelled"
+      assert Repo.get!(TaskSchema, exhausted.id).status == "failed"
+      assert Repo.get!(TaskSchema, waiting_parent.id).status == "pending"
+      assert Repo.get!(TaskSchema, completing_parent.id).status == "completed"
+      assert Repo.get!(TaskSchema, aborted_completing_parent.id).status == "aborted"
+
+      snapshot = fn ->
+        Repo.all(
+          from(t in TaskSchema,
+            where: t.conversation_id == ^conv.id,
+            order_by: [asc: t.id]
+          )
+        )
+        |> Enum.map(fn t ->
+          {t.id, t.status, t.attempt, t.lease, t.lease_expires_ms, t.result, t.updated_seq}
+        end)
+      end
+
+      after_first = snapshot.()
+
+      Enum.each(after_first, fn {_id, _status, _attempt, lease, lease_expires_ms, _result, _seq} ->
+        assert is_nil(lease)
+        assert is_nil(lease_expires_ms)
+      end)
+
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      assert snapshot.() == after_first
+    end
+
+    test "wakes a fail_fast waiting parent when a child failed before crash and is idempotent" do
+      conv = Storage.create_conversation!()
+      parent = running_task(conv)
+
+      {:ok, failed_child} =
+        TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: parent.id)
+
+      {:ok, pending_child} =
+        TaskEngine.create_task(conv.id, "pi.child", %{}, owner_task_id: parent.id)
+
+      {:ok, _} =
+        TaskEngine.wait_for_children(parent.id, [failed_child.id, pending_child.id], "fail_fast")
+
+      Repo.update!(Ecto.Changeset.change(failed_child, status: "failed"))
+
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      after_first = Repo.get!(TaskSchema, parent.id)
+      assert after_first.status == "pending"
+      assert is_nil(after_first.lease)
+
+      assert TaskEngine.reconcile_on_open!(conv.id) == []
+      after_second = Repo.get!(TaskSchema, parent.id)
+      assert after_second.status == "pending"
+      assert after_second.updated_seq == after_first.updated_seq
+    end
+  end
+
+  describe "create_task invariant checks" do
+    test "rejects negative restart_limit with an invariant violation" do
+      conv = Storage.create_conversation!()
+
+      assert_raise RuntimeError, ~r/invariant violation: restart_limit/, fn ->
+        TaskEngine.create_task(conv.id, "pi.generation", %{}, restart_limit: -1)
+      end
+    end
   end
 
   describe "abort_task!" do
