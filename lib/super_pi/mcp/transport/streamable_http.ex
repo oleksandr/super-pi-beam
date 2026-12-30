@@ -44,8 +44,11 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
   @protocol_version "2025-06-18"
   @default_receive_timeout 120_000
   @max_body 16 * 1024 * 1024
+  @sse_buffer_bytes_max 4 * 1024 * 1024
+  @sse_idle_timeout_ms 300_000
   @env_ref ~r/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/
 
+  @enforce_keys [:url]
   defstruct [
     :url,
     :session_id,
@@ -120,7 +123,13 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     {:ignore, %{state | tasks: Map.delete(state.tasks, ref), acks: Map.delete(state.acks, ref)}}
   end
 
-  def handle_info(state, _other), do: {:ignore, state}
+  def handle_info(state, other) do
+    Logger.warning(
+      "[MCP] StreamableHTTP received unexpected message for #{state.url}: #{inspect(other)}"
+    )
+
+    {:ignore, state}
+  end
 
   @impl true
   def close(state) do
@@ -128,7 +137,7 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     if state.mode == :streamable and is_binary(state.session_id) do
       ctx = context(state)
 
-      spawn(fn ->
+      start_supervised_task(fn ->
         req = Finch.build(:delete, state.url, request_headers(ctx, %{}, state.session_id))
 
         try do
@@ -257,7 +266,7 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     {pid, ref} = spawn_monitor(fn -> run_sse(owner, ctx) end)
 
     # The stream never ends by itself, so it must not outlive the client.
-    spawn(fn ->
+    start_supervised_task(fn ->
       owner_ref = Process.monitor(owner)
       stream_ref = Process.monitor(pid)
 
@@ -414,9 +423,13 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
       session_id: session_id
     }
 
-    case Finch.stream(request, @pool, acc, &on_chunk/2, receive_timeout: ctx.receive_timeout) do
+    case safely(fn ->
+           Finch.stream(request, @pool, acc, &on_chunk/2, receive_timeout: ctx.receive_timeout)
+         end) do
       {:ok, acc} -> {:ok, finish(acc)}
+      {:error, {:throw, :sse_buffer_overflow}} -> {:error, :sse_buffer_overflow}
       {:error, exception, _acc} -> {:error, exception}
+      {:error, other} -> {:error, other}
     end
   end
 
@@ -437,12 +450,17 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
       send(pid, {:mcp_http, :session, session})
     end
 
-    %{acc | headers: headers, sse: if(sse?, do: "")}
+    %{acc | headers: headers, sse: if(sse?, do: sse_new())}
   end
 
-  defp on_chunk({:data, data}, %{sse: buffer} = acc) when is_binary(buffer) do
-    {events, rest} = split_events(buffer <> data)
-    deliver_events(%{acc | sse: rest}, events)
+  defp on_chunk({:data, data}, %{sse: %{} = sse_state} = acc) do
+    case sse_feed(sse_state, data, sse_buffer_bytes_max()) do
+      {:ok, events, next_sse} ->
+        deliver_events(%{acc | sse: next_sse}, events)
+
+      {:error, :sse_buffer_overflow} ->
+        throw(:sse_buffer_overflow)
+    end
   end
 
   defp on_chunk({:data, data}, acc) do
@@ -453,10 +471,10 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
 
   defp on_chunk(_other, acc), do: acc
 
-  defp finish(%{sse: buffer} = acc) when is_binary(buffer) do
+  defp finish(%{sse: %{} = sse_state} = acc) do
     # A stream that closes without the blank line after its last event still delivered it.
-    {events, _rest} = split_events(buffer <> "\n\n")
-    acc = deliver_events(%{acc | sse: ""}, events)
+    events = sse_finish(sse_state)
+    acc = deliver_events(%{acc | sse: sse_new()}, events)
     %{status: acc.status, headers: acc.headers, body: "", ids: acc.ids}
   end
 
@@ -557,29 +575,37 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
         Map.to_list(Map.merge(%{"accept" => "text/event-stream"}, Map.new(ctx.headers)))
       )
 
-    acc = %{status: nil, buffer: ""}
+    max_bytes = sse_buffer_bytes_max()
+    acc = %{status: nil, sse: sse_new()}
 
     fun = fn
       {:status, status}, acc ->
         %{acc | status: status}
 
       {:data, data}, %{status: 200} = acc ->
-        {events, rest} = split_events(acc.buffer <> data)
+        case sse_feed(acc.sse, data, max_bytes) do
+          {:ok, events, next_sse} ->
+            Enum.each(events, fn {event, payload} ->
+              send(owner, {:mcp_http, :sse_event, event, payload})
+            end)
 
-        Enum.each(events, fn {event, payload} ->
-          send(owner, {:mcp_http, :sse_event, event, payload})
-        end)
+            %{acc | sse: next_sse}
 
-        %{acc | buffer: rest}
+          {:error, :sse_buffer_overflow} ->
+            throw(:sse_buffer_overflow)
+        end
 
       _other, acc ->
         acc
     end
 
     reason =
-      case safely(fn -> Finch.stream(request, @pool, acc, fun, receive_timeout: :infinity) end) do
+      case safely(fn ->
+             Finch.stream(request, @pool, acc, fun, receive_timeout: sse_idle_timeout_ms())
+           end) do
         {:ok, %{status: 200}} -> :eof
         {:ok, %{status: status}} -> {:http_status, status, ""}
+        {:error, {:throw, :sse_buffer_overflow}} -> :sse_buffer_overflow
         {:error, exception, _acc} -> exception
         {:error, other} -> other
       end
@@ -587,21 +613,183 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
     send(owner, {:mcp_http, :sse_closed, reason})
   end
 
+  # --- Supervised background tasks ---
+
+  defp start_supervised_task(fun) when is_function(fun, 0) do
+    if Process.whereis(SuperPi.ToolTaskSupervisor) do
+      try do
+        case Task.Supervisor.start_child(SuperPi.ToolTaskSupervisor, fun) do
+          {:ok, pid} -> {:ok, pid}
+          {:error, _reason} -> {:ok, spawn(fun)}
+        end
+      catch
+        :exit, _ -> {:ok, spawn(fun)}
+      end
+    else
+      {:ok, spawn(fun)}
+    end
+  end
+
   # --- SSE parsing ---
 
-  # Splits a buffer into complete `{event, data}` pairs and the unfinished rest. The default event
-  # type is "message". A block without a data line (a comment, a keep-alive) yields nothing.
-  defp split_events(buffer) do
-    {complete, [rest]} =
-      buffer |> String.replace("\r\n", "\n") |> String.split("\n\n") |> Enum.split(-1)
+  @doc false
+  def sse_buffer_bytes_max do
+    Application.get_env(:super_pi, :mcp_sse_buffer_bytes_max, @sse_buffer_bytes_max)
+  end
 
-    {Enum.flat_map(complete, &parse_event/1), rest}
+  defp sse_idle_timeout_ms do
+    Application.get_env(:super_pi, :mcp_sse_idle_timeout_ms, @sse_idle_timeout_ms)
+  end
+
+  @doc false
+  def sse_new do
+    %{chunks: [], size: 0, trailing_cr?: false, trailing_nl?: false}
+  end
+
+  @doc false
+  # Incrementally parses an SSE chunk in O(|chunk|) time without re-scanning buffered data.
+  # Enforces an explicit byte cap on buffered event data (`max_bytes`).
+  def sse_feed(sse_state, chunk, max_bytes \\ sse_buffer_bytes_max())
+
+  def sse_feed(sse_state, "", _max_bytes), do: {:ok, [], sse_state}
+
+  def sse_feed(sse_state, chunk, max_bytes)
+      when is_binary(chunk) and is_integer(max_bytes) and max_bytes > 0 do
+    {normalized, next_trailing_cr?} = normalize_sse_chunk(chunk, sse_state.trailing_cr?)
+    cr_bytes = if(next_trailing_cr?, do: 1, else: 0)
+
+    if normalized == "" do
+      if sse_state.size + cr_bytes > max_bytes do
+        {:error, :sse_buffer_overflow}
+      else
+        {:ok, [], %{sse_state | trailing_cr?: next_trailing_cr?}}
+      end
+    else
+      process_normalized_sse(sse_state, normalized, next_trailing_cr?, cr_bytes, max_bytes)
+    end
+  end
+
+  @doc false
+  def sse_finish(%{chunks: []}), do: []
+
+  def sse_finish(%{chunks: chunks}) do
+    chunks
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
+    |> parse_event()
+  end
+
+  defp normalize_sse_chunk(chunk, trailing_cr?) do
+    {prefix, body} =
+      if trailing_cr? do
+        case chunk do
+          <<"\n", rest::binary>> -> {"\n", rest}
+          _ -> {"\r", chunk}
+        end
+      else
+        {"", chunk}
+      end
+
+    {body, next_trailing_cr?} =
+      if byte_size(body) > 0 and :binary.last(body) == ?\r do
+        {binary_part(body, 0, byte_size(body) - 1), true}
+      else
+        {body, false}
+      end
+
+    normalized_body =
+      if body == "" do
+        ""
+      else
+        :binary.replace(body, "\r\n", "\n", [:global])
+      end
+
+    {prefix <> normalized_body, next_trailing_cr?}
+  end
+
+  defp process_normalized_sse(sse_state, normalized, next_trailing_cr?, cr_bytes, max_bytes) do
+    {boundary_events, sse_state, rest} =
+      case {sse_state.trailing_nl?, normalized} do
+        {true, <<"\n", after_nl::binary>>} ->
+          block = sse_state.chunks |> Enum.reverse() |> IO.iodata_to_binary()
+          {parse_event(block), sse_new(), after_nl}
+
+        _ ->
+          {[], sse_state, normalized}
+      end
+
+    if rest == "" do
+      if sse_state.size + cr_bytes > max_bytes do
+        {:error, :sse_buffer_overflow}
+      else
+        {:ok, boundary_events, %{sse_state | trailing_cr?: next_trailing_cr?}}
+      end
+    else
+      case :binary.split(rest, "\n\n", [:global]) do
+        [single] ->
+          new_size = sse_state.size + byte_size(single)
+
+          if new_size + cr_bytes > max_bytes do
+            {:error, :sse_buffer_overflow}
+          else
+            next_state = %{
+              chunks: [single | sse_state.chunks],
+              size: new_size,
+              trailing_cr?: next_trailing_cr?,
+              trailing_nl?: :binary.last(single) == ?\n
+            }
+
+            {:ok, boundary_events, next_state}
+          end
+
+        [first | more] ->
+          {middle, [tail]} = Enum.split(more, -1)
+          first_size = sse_state.size + byte_size(first)
+          tail_size = byte_size(tail)
+
+          cond do
+            first_size > max_bytes ->
+              {:error, :sse_buffer_overflow}
+
+            Enum.any?(middle, &(byte_size(&1) > max_bytes)) ->
+              {:error, :sse_buffer_overflow}
+
+            tail_size + cr_bytes > max_bytes ->
+              {:error, :sse_buffer_overflow}
+
+            true ->
+              first_block =
+                [first | sse_state.chunks]
+                |> Enum.reverse()
+                |> IO.iodata_to_binary()
+
+              events =
+                boundary_events ++
+                  parse_event(first_block) ++
+                  Enum.flat_map(middle, &parse_event/1)
+
+              next_state =
+                if tail == "" do
+                  %{chunks: [], size: 0, trailing_cr?: next_trailing_cr?, trailing_nl?: false}
+                else
+                  %{
+                    chunks: [tail],
+                    size: tail_size,
+                    trailing_cr?: next_trailing_cr?,
+                    trailing_nl?: :binary.last(tail) == ?\n
+                  }
+                end
+
+              {:ok, events, next_state}
+          end
+      end
+    end
   end
 
   defp parse_event(block) do
     {event, data} =
       block
-      |> String.split("\n")
+      |> :binary.split("\n", [:global])
       |> Enum.reduce({"message", []}, fn
         "event:" <> value, {_event, data} -> {strip_space(value), data}
         "data:" <> value, {event, data} -> {event, [strip_space(value) | data]}
@@ -627,6 +815,9 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
 
   defp describe(:session_expired),
     do: "the server dropped the session and a new one could not be started"
+
+  defp describe(:sse_buffer_overflow),
+    do: "SSE event buffer exceeded maximum size"
 
   defp describe(%{__exception__: true} = exception), do: Exception.message(exception)
   defp describe(other), do: inspect(other)

@@ -1,7 +1,9 @@
 defmodule SuperPi.MCP.StreamableHTTPTest do
   @moduledoc "Client over Streamable HTTP (and the HTTP+SSE fallback) against `FakeHTTPMCP`."
   use SuperPi.DataCase, async: false
+  use ExUnitProperties
 
+  import ExUnit.CaptureLog
   import SuperPi.Testing.Wait, only: [eventually: 1]
 
   alias SuperPi.Durable.{Doc, Storage}
@@ -454,6 +456,260 @@ defmodule SuperPi.MCP.StreamableHTTPTest do
 
       assert [%{status: {:error, :no_command_or_url}}] =
                Manager.add_servers(conv_id, [%{"name" => "nothing"}])
+    end
+  end
+
+  defmodule InlinePlug do
+    @behaviour Plug
+    @impl true
+    def init(fun), do: fun
+    @impl true
+    def call(conn, fun), do: fun.(conn)
+  end
+
+  defp start_inline_server(plug_fun) do
+    server_pid =
+      start_supervised!(
+        {Bandit, plug: {InlinePlug, plug_fun}, ip: {127, 0, 0, 1}, port: 0, startup_log: false}
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server_pid)
+    "http://127.0.0.1:#{port}/mcp"
+  end
+
+  defp feed_chunks(chunks, max_bytes) do
+    Enum.reduce_while(chunks, {:ok, [], StreamableHTTP.sse_new()}, fn chunk, {:ok, acc, st} ->
+      case StreamableHTTP.sse_feed(st, chunk, max_bytes) do
+        {:ok, events, next_st} ->
+          assert next_st.size + if(next_st.trailing_cr?, do: 1, else: 0) <= max_bytes
+          {:cont, {:ok, acc ++ events, next_st}}
+
+        {:error, :sse_buffer_overflow} = err ->
+          {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, events, final_st} -> {:ok, events ++ StreamableHTTP.sse_finish(final_st)}
+      {:error, :sse_buffer_overflow} = err -> err
+    end
+  end
+
+  defp slice_by_offsets(binary, offsets) do
+    size = byte_size(binary)
+
+    points =
+      offsets
+      |> Enum.map(&rem(abs(&1), max(size, 1)))
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.reject(&(&1 == 0 or &1 >= size))
+
+    {chunks, last} =
+      Enum.map_reduce(points, 0, fn pos, prev ->
+        {binary_part(binary, prev, pos - prev), pos}
+      end)
+
+    chunks ++ [binary_part(binary, last, size - last)]
+  end
+
+  describe "SSE parser & hardening" do
+    test "enforces :url on struct creation" do
+      assert_raise ArgumentError, fn ->
+        struct!(StreamableHTTP, %{})
+      end
+    end
+
+    test "logs unexpected messages in handle_info/2 instead of silently ignoring" do
+      {:ok, state} = StreamableHTTP.start(url: "http://127.0.0.1:1234/mcp")
+
+      log =
+        capture_log(fn ->
+          assert {:ignore, ^state} = StreamableHTTP.handle_info(state, {:unexpected, :ping})
+        end)
+
+      assert log =~ "unexpected message"
+      assert log =~ "{:unexpected, :ping}"
+    end
+
+    test "handles CRLF and blank-line delimiters split across chunk boundaries" do
+      payload =
+        "event: custom\r\ndata: line1\r\ndata: line2\r\n\r\n: keepalive\r\n\r\ndata: final\r\n\r\n"
+
+      expected = [{"custom", "line1\nline2"}, {"message", "final"}]
+
+      # Single-byte chunks exercise every possible \r | \n and \n | \n split boundary.
+      byte_chunks = for <<b::binary-size(1) <- payload>>, do: b
+      assert {:ok, ^expected} = feed_chunks(byte_chunks, 4096)
+
+      # Explicit split right between \r and \n.
+      assert {:ok, ^expected} =
+               feed_chunks(
+                 [
+                   "event: custom\r",
+                   "\ndata: line1\r",
+                   "\ndata: line2\r",
+                   "\n\r",
+                   "\n: keepalive\r\n\r\ndata: final\r",
+                   "\n\r",
+                   "\n"
+                 ],
+                 4096
+               )
+    end
+
+    test "returns :sse_buffer_overflow when an unterminated event exceeds max_bytes" do
+      assert {:error, :sse_buffer_overflow} =
+               feed_chunks(["data: ", String.duplicate("a", 40), String.duplicate("b", 40)], 64)
+    end
+
+    test "streamable HTTP SSE response overflowing :mcp_sse_buffer_bytes_max fails cleanly" do
+      prev = Application.get_env(:super_pi, :mcp_sse_buffer_bytes_max)
+      Application.put_env(:super_pi, :mcp_sse_buffer_bytes_max, 64)
+
+      on_exit(fn ->
+        if is_nil(prev),
+          do: Application.delete_env(:super_pi, :mcp_sse_buffer_bytes_max),
+          else: Application.put_env(:super_pi, :mcp_sse_buffer_bytes_max, prev)
+      end)
+
+      url =
+        start_inline_server(fn conn ->
+          conn =
+            conn
+            |> Plug.Conn.put_resp_content_type("text/event-stream")
+            |> Plug.Conn.send_chunked(200)
+
+          {:ok, conn} = Plug.Conn.chunk(conn, "data: " <> String.duplicate("x", 128))
+          conn
+        end)
+
+      {:ok, pid} = Client.start_link(name: "overflow-post", url: url)
+
+      assert {:error, {:handshake_failed, %{"message" => message}}} =
+               Client.await_ready(pid, 5_000)
+
+      assert message =~ "SSE event buffer exceeded maximum size"
+    end
+
+    test "legacy SSE stream overflowing :mcp_sse_buffer_bytes_max closes with :sse_buffer_overflow" do
+      prev = Application.get_env(:super_pi, :mcp_sse_buffer_bytes_max)
+      Application.put_env(:super_pi, :mcp_sse_buffer_bytes_max, 64)
+
+      on_exit(fn ->
+        if is_nil(prev),
+          do: Application.delete_env(:super_pi, :mcp_sse_buffer_bytes_max),
+          else: Application.put_env(:super_pi, :mcp_sse_buffer_bytes_max, prev)
+      end)
+
+      url =
+        start_inline_server(fn conn ->
+          case conn.method do
+            "POST" ->
+              Plug.Conn.send_resp(conn, 405, "")
+
+            "GET" ->
+              conn =
+                conn
+                |> Plug.Conn.put_resp_content_type("text/event-stream")
+                |> Plug.Conn.send_chunked(200)
+
+              {:ok, conn} = Plug.Conn.chunk(conn, "data: " <> String.duplicate("y", 128))
+              conn
+          end
+        end)
+
+      {:ok, state} = StreamableHTTP.start(url: url)
+
+      state =
+        StreamableHTTP.send_message(state, %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "initialize"
+        })
+
+      assert_receive {:mcp_http, :legacy, init_msg}, 5_000
+      {:ignore, state} = StreamableHTTP.handle_info(state, {:mcp_http, :legacy, init_msg})
+
+      assert_receive {:mcp_http, :sse_closed, :sse_buffer_overflow}, 5_000
+
+      assert {:closed, {:sse_closed, "SSE event buffer exceeded maximum size"}, _state} =
+               StreamableHTTP.handle_info(state, {:mcp_http, :sse_closed, :sse_buffer_overflow})
+
+      StreamableHTTP.close(state)
+    end
+
+    property "chunk-boundary invariance: arbitrary splits produce identical SSE events" do
+      line_ending_gen = member_of(["\n", "\r\n"])
+
+      safe_text_gen =
+        string(:printable, min_length: 0, max_length: 30)
+        |> map(&String.replace(&1, ["\r", "\n"], ""))
+
+      event_block_gen =
+        gen all(
+              le <- line_ending_gen,
+              has_event <- boolean(),
+              event_name <- member_of(["message", "endpoint", "progress", "custom"]),
+              comment? <- boolean(),
+              comment_text <- safe_text_gen,
+              data_lines <- list_of(safe_text_gen, min_length: 0, max_length: 3),
+              trailing_blank <- boolean()
+            ) do
+          lines =
+            []
+            |> then(&if(comment?, do: [": " <> comment_text | &1], else: &1))
+            |> then(&if(has_event, do: ["event: " <> event_name | &1], else: &1))
+            |> then(&Enum.reduce(data_lines, &1, fn d, acc -> ["data: " <> d | acc] end))
+            |> Enum.reverse()
+
+          body = Enum.join(lines, le)
+          if trailing_blank, do: body <> le <> le <> le, else: body <> le <> le
+        end
+
+      check all(
+              blocks <- list_of(event_block_gen, min_length: 1, max_length: 6),
+              strip_final_blank? <- boolean(),
+              offsets <- list_of(non_negative_integer(), min_length: 1, max_length: 32)
+            ) do
+        payload =
+          blocks
+          |> Enum.join()
+          |> then(&if(strip_final_blank?, do: String.trim_trailing(&1), else: &1))
+
+        chunks = slice_by_offsets(payload, offsets)
+
+        assert {:ok, whole_events} = feed_chunks([payload], 65_536)
+        assert {:ok, split_events} = feed_chunks(chunks, 65_536)
+        assert split_events == whole_events
+      end
+    end
+
+    property "overflow protection: unterminated streams exceeding max_bytes always return :sse_buffer_overflow" do
+      check all(
+              max_bytes <- integer(16..256),
+              chunk_size <- integer(1..32),
+              extra_bytes <- integer(1..64)
+            ) do
+        total_len = max_bytes + extra_bytes
+        payload = "data: " <> String.duplicate("a", max(total_len - 6, 1))
+
+        chunks =
+          for <<c::binary-size(^chunk_size) <- payload>>, reduce: [] do
+            acc -> [c | acc]
+          end
+          |> Enum.reverse()
+
+        rem_len = rem(byte_size(payload), chunk_size)
+
+        chunks =
+          if rem_len > 0 do
+            chunks ++ [binary_part(payload, byte_size(payload) - rem_len, rem_len)]
+          else
+            chunks
+          end
+
+        assert {:error, :sse_buffer_overflow} = feed_chunks(chunks, max_bytes)
+      end
     end
   end
 end
