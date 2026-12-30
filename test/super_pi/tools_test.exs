@@ -1,5 +1,6 @@
 defmodule SuperPi.ToolsTest do
   use ExUnit.Case, async: false
+  use ExUnitProperties
 
   alias SuperPi.Tools
 
@@ -129,6 +130,88 @@ defmodule SuperPi.ToolsTest do
       result = Tools.execute("find", %{"path" => dir, "pattern" => "*.ex"})
 
       assert result["structured_output"]["files"] == ["a.ex"]
+    end
+  end
+
+  describe "property invariants: dispatch and catalog" do
+    property "unknown tool names always return normalized structured errors and nil effects" do
+      check all(
+              suffix <- string(:alphanumeric, min_length: 1, max_length: 24),
+              args <-
+                map_of(
+                  string(:alphanumeric, min_length: 1, max_length: 8),
+                  one_of([string(:alphanumeric, max_length: 12), integer(), boolean()]),
+                  max_length: 4
+                ),
+              max_runs: 50
+            ) do
+        tool_name = "zz_unknown_" <> suffix
+        result = Tools.execute(tool_name, args)
+
+        assert result["is_error"] == true
+        assert is_binary(result["output"])
+        assert is_binary(result["structured_output"]["error"])
+        assert result["details"]["error"] == result["structured_output"]["error"]
+        assert Tools.effects(tool_name) == nil
+      end
+    end
+
+    property "registered tool specs normalize schemas and honor exposure modes" do
+      exposures = [:direct, :model_only, :codemode, :deferred, :hidden]
+      schema_keys = ["parameters", "input_schema", "inputSchema"]
+
+      check all(
+              suffix <- string(:alphanumeric, min_length: 4, max_length: 20),
+              description <- string(:alphanumeric, max_length: 32),
+              exposure <- member_of(exposures),
+              schema_key <- member_of(schema_keys),
+              max_runs: 50
+            ) do
+        name = "zz_prop_tool_" <> suffix
+
+        spec = %{
+          "name" => name,
+          "description" => description,
+          schema_key => %{"type" => "object", "properties" => %{}}
+        }
+
+        try do
+          entry = Tools.register_tool!(spec, exposure)
+
+          assert entry["name"] == name
+          assert entry["exposure"] == Atom.to_string(exposure)
+          assert is_map(entry["parameters"])
+          refute Map.has_key?(entry, "input_schema")
+          refute Map.has_key?(entry, "inputSchema")
+
+          active_names = Enum.map(Tools.active_llm_tools(), & &1["name"])
+          assert name in active_names == exposure in [:direct, :model_only]
+
+          search_res = Tools.tool_search(name)
+          added_names = Enum.map(search_res["control"]["add_tools"], & &1["name"])
+          assert name in added_names == exposure in [:direct, :deferred]
+        after
+          if :ets.whereis(@table) != :undefined, do: :ets.delete(@table, name)
+        end
+      end
+    end
+
+    property "tool_search enforces non-negative integer bounds and never exceeds max_results" do
+      check all(
+              max_results <- integer(-5..25),
+              max_runs: 40
+            ) do
+        result = Tools.tool_search("read", max_results)
+
+        if max_results < 0 do
+          assert result["is_error"] == true
+        else
+          matches = result["structured_output"]["matches"]
+          assert length(matches) <= max_results
+          assert result["structured_output"]["count"] == length(matches)
+          assert result["control"]["add_tools"] == matches
+        end
+      end
     end
   end
 end
