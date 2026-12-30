@@ -10,39 +10,68 @@
 
 alias SuperPi.RPC.Server
 
+defmodule RPCShowcaseClient do
+  @reply_timeout_ms 15_000
+
+  def send_rpc(sock, id, method, params) do
+    payload = JSON.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params})
+    :ok = :gen_tcp.send(sock, payload <> "\n")
+    await_response(sock, id)
+  end
+
+  defp await_response(sock, id) do
+    {:ok, line} = :gen_tcp.recv(sock, 0, @reply_timeout_ms)
+    msg = JSON.decode!(String.trim(line))
+
+    case msg do
+      %{"id" => ^id} ->
+        msg
+
+      %{"method" => "session.event", "params" => params} ->
+        IO.puts("==> [event batch ##{params["batch_id"]}] #{length(params["events"] || [])} event(s)")
+        await_response(sock, id)
+
+      _other ->
+        await_response(sock, id)
+    end
+  end
+end
+
 {:ok, server_pid} = Server.start_link(port: 0)
 port = Server.port(server_pid)
 IO.puts("==> Started SuperPi.RPC.Server on 127.0.0.1:#{port}")
 
 {:ok, sock} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: :line, active: false])
 
-send_rpc = fn id, method, params ->
-  payload = Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params})
-  :ok = :gen_tcp.send(sock, payload <> "\n")
-  {:ok, line} = :gen_tcp.recv(sock, 0, 5_000)
-  Jason.decode!(String.trim(line))
-end
-
 # 1. Open a durable conversation
-open_resp = send_rpc.(1, "session.open", %{"agent" => %{"model" => "claude-sonnet-4-5"}})
+open_resp = RPCShowcaseClient.send_rpc(sock, 1, "session.open", %{"agent" => %{"model" => "claude-sonnet-4-5"}})
 conv_id = open_resp["result"]["conversation_id"]
 IO.puts("==> Opened durable conversation ##{conv_id}")
 
 # 2. Watch the conversation (`K = 2` ack-clocked backpressure)
-watch_resp = send_rpc.(2, "session.watch", %{"conversation_id" => conv_id})
+watch_resp = RPCShowcaseClient.send_rpc(sock, 2, "session.watch", %{"conversation_id" => conv_id})
 IO.puts("==> Subscribed to session.watch (max_in_flight=#{watch_resp["result"]["max_in_flight"]})")
 {:ok, first_event_line} = :gen_tcp.recv(sock, 0, 5_000)
-first_event = Jason.decode!(String.trim(first_event_line))
+first_event = JSON.decode!(String.trim(first_event_line))
 batch_id = first_event["params"]["batch_id"]
 IO.puts("==> Received initial session.event batch ##{batch_id}: #{inspect(first_event["params"]["events"])}")
 
 # 3. Acknowledge the batch
-ack_resp = send_rpc.(3, "session.ack", %{"batch_id" => batch_id})
+ack_resp = RPCShowcaseClient.send_rpc(sock, 3, "session.ack", %{"batch_id" => batch_id})
 IO.puts("==> Acknowledged batch ##{ack_resp["result"]["acked"]}")
 
-# 4. Submit a prompt
-submit_resp = send_rpc.(4, "session.submit", %{"conversation_id" => conv_id, "text" => "Hello from external showcase client!", "mode" => "queue"})
-IO.puts("==> Assistant response: #{inspect(submit_resp["result"]["result"])}")
+# 4. Submit a prompt (will return an error if no LLM API key is configured)
+submit_resp =
+  RPCShowcaseClient.send_rpc(sock, 4, "session.submit", %{
+    "conversation_id" => conv_id,
+    "text" => "Hello from external showcase client!",
+    "mode" => "queue"
+  })
+
+case submit_resp do
+  %{"result" => result} -> IO.puts("==> Assistant response: #{inspect(result)}")
+  %{"error" => error} -> IO.puts("==> Submit returned error: #{inspect(error)}")
+end
 
 :gen_tcp.close(sock)
 GenServer.stop(server_pid)

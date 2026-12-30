@@ -7,6 +7,8 @@
 # one JSON object per line on its stdin and stdout.
 
 defmodule ACPClient do
+  @reply_timeout_ms 600_000
+
   def run(prompt) do
     agent = Path.expand("../bin/super-pi", __DIR__)
     port = Port.open({:spawn_executable, System.find_executable("bash")}, [:binary, :exit_status, {:line, 1_000_000}, args: [agent, "acp"]])
@@ -28,14 +30,26 @@ defmodule ACPClient do
   defp await_result(port, id) do
     receive do
       {^port, {:data, {:eol, line}}} ->
-        case Jason.decode(line) do
-          {:ok, %{"id" => ^id, "result" => _} = msg} -> msg
-          {:ok, msg} -> handle(port, msg); await_result(port, id)
-          _ -> await_result(port, id)
+        case JSON.decode(line) do
+          {:ok, %{"id" => ^id, "result" => _} = msg} ->
+            msg
+
+          {:ok, %{"id" => ^id, "error" => error}} ->
+            raise "agent error for request #{id}: #{inspect(error)}"
+
+          {:ok, msg} ->
+            handle(port, msg)
+            await_result(port, id)
+
+          _ ->
+            await_result(port, id)
         end
 
       {^port, {:exit_status, status}} ->
         raise "agent exited with #{status}"
+    after
+      @reply_timeout_ms ->
+        raise "timed out waiting for agent response to request #{id}"
     end
   end
 
@@ -52,7 +66,7 @@ defmodule ACPClient do
 
   defp handle(_port, _other), do: :ok
 
-  defp send_msg(port, map), do: Port.command(port, Jason.encode!(map) <> "\n")
+  defp send_msg(port, map), do: Port.command(port, JSON.encode!(map) <> "\n")
 end
 
 ACPClient.run(Enum.join(System.argv(), " ") |> then(&if(&1 == "", do: "Say hello.", else: &1)))

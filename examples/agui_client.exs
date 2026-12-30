@@ -129,7 +129,7 @@ defmodule AGUIClient do
     for("data: " <> json <- complete, do: json)
     |> Enum.reduce(%{st | buffer: rest}, fn json, st ->
       if st.raw, do: IO.puts(paint(:faint, "  « " <> json))
-      event = Jason.decode!(json)
+      event = JSON.decode!(json)
       st = %{st | tally: Map.update(st.tally, event["type"], 1, &(&1 + 1))}
       handle(event, st)
     end)
@@ -218,7 +218,7 @@ defmodule AGUIClient do
     st = close(st)
     IO.puts(paint([:bright, :magenta], "┌─ permission needed: #{v["toolName"]}") <> paint(:faint, "  risk: #{v["risk"]}"))
     IO.puts(paint(:magenta, "│ ") <> to_string(v["reason"]))
-    IO.puts(paint(:magenta, "│ ") <> paint(:faint, summarize_args(Jason.encode!(v["arguments"] || %{}))))
+    IO.puts(paint(:magenta, "│ ") <> paint(:faint, summarize_args(JSON.encode!(v["arguments"] || %{}))))
     IO.puts(paint(:magenta, "│ ") <> "[1] allow once  [2] always allow  [3] reject  [4] always reject")
     IO.write(paint(:magenta, "└─ ") <> "choice> ")
 
@@ -361,7 +361,7 @@ defmodule AGUIClient do
   end
 
   defp summarize_args(json) do
-    case Jason.decode(json) do
+    case JSON.decode(json) do
       {:ok, %{} = map} when map_size(map) > 0 ->
         Enum.map_join(map, "  ", fn {k, v} -> "#{k}=#{truncate(inline(v), 70)}" end)
 
@@ -374,7 +374,7 @@ defmodule AGUIClient do
   end
 
   defp inline(v) when is_binary(v), do: v |> String.replace("\n", "⏎") |> inspect()
-  defp inline(v), do: Jason.encode!(v)
+  defp inline(v), do: JSON.encode!(v)
 
   defp preview(content) do
     lines = content |> String.split("\n", trim: true)
