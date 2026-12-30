@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Security
+- **Zero-CVE Dependencies**: Upgraded `db_connection` (`2.10.3`), `decimal` (`3.2.1`), `hpax` (`1.1.1`), `mint` (`1.12.2`), `plug` (`1.21.0`), `postgrex` (`0.23.1`), and `telemetry` (`1.4.3`), eliminating all reported Hex security advisories.
+- **Eliminated Dynamic Atom Creation**: Removed `String.to_atom/1` in `SuperPi.CLI` and `SuperPi.Telemetry`.
+
+### Changed
+- **Elixir Stdlib `JSON` Migration**: Migrated standard JSON encode/decode calls and `Plug.Parsers` JSON decoding across 39 modules and all examples to Elixir 1.18+ stdlib `JSON`.
+- **Performance & Memory Bounds**:
+  - Moved `SuperPi.AI.Providers.OpenAI.Auth` token cache reads to a read-concurrent, bounded/evicting ETS table with finite call/process timeouts.
+  - Replaced `O(n²)` full-buffer SSE re-scanning in `SuperPi.MCP.Transport.StreamableHTTP` with `O(n)` incremental chunk parsing, bounded SSE buffer caps, finite idle timeouts, and supervised background tasks.
+  - Eliminated `O(n²)` list appends (`acc ++ [item]`) inside `Enum.reduce` hot paths across `Durable.Context`, `Discovery`, `Memory.Index`, `Plugins.Rules`, and `Plugins.Web`.
+  - Replaced `:ets.tab2list` sweeps in `Event.Replay` with selective `:ets.select` + global conversation cap, and added an unpinned entry cap in `Durable.Doc` ETS cache.
+- **TigerStyle Safety, Contracts & Maintainability**:
+  - Replaced `:infinity` timeout/lock fallbacks in `SubagentWorker`, `CommandRunner.Default`, `Gateway.Router`, and `MCP.Manager` with explicit bounds.
+  - Added `@enforce_keys` to core structs (`Conversation.Machine`, `StreamNormalizer`, `Event`, `Event.Buffer`, `Event.Renderer.AGUI`, `MCP.Client`, `MCP.Transport.StreamableHTTP`, `ACP.Server`, `RPC.Server`) and `Keyword.validate!/2` to `ACP.Server` and `RPC.Server`.
+  - Decomposed oversized functions in `StreamNormalizer`, `Tools`, `Durable.TaskEngine`, `Gateway.Router`, `Conversation.Machine`, and `AI.GeminiClient` (0 `credo --strict` issues across refactored modules) with explicit `invariant!/2` checks and 15 new `StreamData` property tests.
+
+### Fixed
+- **Unicode Stdio under C Locale**: Enabled `:unicode` encoding on `:standard_io` in `MCP.Server.run_stdio/0`, fixed Linux `LC_ALL=C` argv double-encoding in `ACPStdioTest`, and added C-locale stdio Unicode tests for ACP, MCP, and RPC.
+- **Examples**: Fixed interleaved notification framing in `examples/rpc_showcase_client.exs` and JSON-RPC error/timeout handling in `examples/acp_client.exs`.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added
