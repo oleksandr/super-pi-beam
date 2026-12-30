@@ -353,7 +353,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
 
     calls =
       for %{"type" => "tool_call", "id" => id, "name" => name} = block <- content,
-          do: {id, name, Jason.encode!(block["arguments"] || %{})}
+          do: {id, name, JSON.encode!(block["arguments"] || %{})}
 
     {text, calls}
   end
@@ -372,7 +372,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
   end
 
   defp tool_output(output) when is_binary(output), do: output
-  defp tool_output(output), do: Jason.encode!(output)
+  defp tool_output(output), do: JSON.encode!(output)
 
   defp api_key do
     case static_api_key() do

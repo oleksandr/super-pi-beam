@@ -37,7 +37,7 @@ defmodule SuperPi.Gateway.Router do
   plug(Plug.Parsers,
     parsers: [:json],
     pass: ["application/json"],
-    json_decoder: Jason
+    json_decoder: JSON
   )
 
   plug(:dispatch)
@@ -390,7 +390,7 @@ defmodule SuperPi.Gateway.Router do
     if String.trim(args) == "" do
       {:ok, %{}}
     else
-      case Jason.decode(args) do
+      case JSON.decode(args) do
         {:ok, %{} = decoded} -> {:ok, decoded}
         _ -> :error
       end
@@ -402,7 +402,7 @@ defmodule SuperPi.Gateway.Router do
   defp send_json(conn, status, data) do
     conn
     |> put_resp_header("content-type", "application/json")
-    |> send_resp(status, Jason.encode!(data))
+    |> send_resp(status, JSON.encode!(data))
   end
 
   @doc false
@@ -531,10 +531,10 @@ defmodule SuperPi.Gateway.Router do
         "usage" => usage_map
       }
 
-      with {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(first_chunk) <> "\n\n"),
-           {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(delta_chunk) <> "\n\n"),
-           {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(stop_chunk) <> "\n\n"),
-           {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(usage_chunk) <> "\n\n"),
+      with {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(first_chunk) <> "\n\n"),
+           {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(delta_chunk) <> "\n\n"),
+           {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(stop_chunk) <> "\n\n"),
+           {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(usage_chunk) <> "\n\n"),
            {:ok, conn} <- chunk(conn, "data: [DONE]\n\n") do
         conn
       else
@@ -1012,7 +1012,7 @@ defmodule SuperPi.Gateway.Router do
     first_chunk = Renderer.OpenAI.role_chunk(rstate)
 
     conn =
-      case chunk(conn, "data: " <> Jason.encode!(first_chunk) <> "\n\n") do
+      case chunk(conn, "data: " <> JSON.encode!(first_chunk) <> "\n\n") do
         {:ok, updated_conn} -> updated_conn
         {:error, _} -> conn
       end
@@ -1077,7 +1077,7 @@ defmodule SuperPi.Gateway.Router do
             "type" => "turn_error"
           })
 
-        with {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(err_chunk) <> "\n\n"),
+        with {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(err_chunk) <> "\n\n"),
              {:ok, conn} <- chunk(conn, "data: [DONE]\n\n") do
           conn
         else
@@ -1093,7 +1093,7 @@ defmodule SuperPi.Gateway.Router do
             "type" => "turn_error"
           })
 
-        with {:ok, conn} <- chunk(conn, "data: " <> Jason.encode!(err_chunk) <> "\n\n"),
+        with {:ok, conn} <- chunk(conn, "data: " <> JSON.encode!(err_chunk) <> "\n\n"),
              {:ok, conn} <- chunk(conn, "data: [DONE]\n\n") do
           conn
         else
@@ -1126,12 +1126,12 @@ defmodule SuperPi.Gateway.Router do
     with {:ok, conn} <-
            chunk(
              conn,
-             "data: " <> Jason.encode!(Renderer.OpenAI.finish_chunk(rstate, "stop")) <> "\n\n"
+             "data: " <> JSON.encode!(Renderer.OpenAI.finish_chunk(rstate, "stop")) <> "\n\n"
            ),
          {:ok, conn} <-
            chunk(
              conn,
-             "data: " <> Jason.encode!(Renderer.OpenAI.usage_chunk(rstate, usage_map)) <> "\n\n"
+             "data: " <> JSON.encode!(Renderer.OpenAI.usage_chunk(rstate, usage_map)) <> "\n\n"
            ),
          {:ok, conn} <- chunk(conn, "data: [DONE]\n\n") do
       conn
@@ -1160,7 +1160,7 @@ defmodule SuperPi.Gateway.Router do
 
   defp send_chunks(conn, chunks) do
     Enum.reduce_while(chunks, {:ok, conn}, fn obj, {:ok, c} ->
-      case chunk(c, "data: " <> Jason.encode!(obj) <> "\n\n") do
+      case chunk(c, "data: " <> JSON.encode!(obj) <> "\n\n") do
         {:ok, next} -> {:cont, {:ok, next}}
         {:error, _} -> {:halt, :error}
       end

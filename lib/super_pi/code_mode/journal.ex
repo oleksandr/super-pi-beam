@@ -60,7 +60,7 @@ defmodule SuperPi.CodeMode.Journal do
     {stored_result, returned_result} =
       case Jason.encode(fresh_value) do
         {:ok, json} ->
-          decoded = Jason.decode!(json)
+          decoded = JSON.decode!(json)
           {decoded, decoded}
 
         {:error, _} ->
@@ -86,7 +86,7 @@ defmodule SuperPi.CodeMode.Journal do
 
   defp normalize_args(args) do
     case Jason.encode(args) do
-      {:ok, json} -> Jason.decode!(json)
+      {:ok, json} -> JSON.decode!(json)
       _ -> args
     end
   end

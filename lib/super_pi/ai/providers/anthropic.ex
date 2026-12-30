@@ -210,7 +210,7 @@ defmodule SuperPi.AI.Providers.Anthropic do
   defp merge(message, acc), do: [message | acc]
 
   defp tool_output(output) when is_binary(output), do: output
-  defp tool_output(output), do: Jason.encode!(output)
+  defp tool_output(output), do: JSON.encode!(output)
 
   defp api_key,
     do: SuperPi.Config.get(:anthropic_api_key) || SuperPi.Config.env("ANTHROPIC_API_KEY")

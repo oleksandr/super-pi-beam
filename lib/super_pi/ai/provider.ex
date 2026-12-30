@@ -76,7 +76,7 @@ defmodule SuperPi.AI.Provider do
   defp body_message([first | _]), do: body_message(first)
 
   defp body_message(raw) when is_binary(raw) and raw != "" do
-    case Jason.decode(raw) do
+    case JSON.decode(raw) do
       {:ok, decoded} -> body_message(decoded)
       _ -> String.slice(raw, 0, 500)
     end

@@ -616,7 +616,7 @@ defmodule SuperPi.Discovery do
   defp decode_json_safe(nil), do: nil
 
   defp decode_json_safe(bin) do
-    case Jason.decode(bin) do
+    case JSON.decode(bin) do
       {:ok, val} -> val
       _ -> nil
     end

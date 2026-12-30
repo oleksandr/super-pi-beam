@@ -90,7 +90,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     end
 
     defp decode(raw) do
-      case Jason.decode(raw) do
+      case JSON.decode(raw) do
         {:ok, body} -> body
         _ -> raw
       end

@@ -57,7 +57,7 @@ defmodule SuperPi.RPC.Server do
   """
   def handle_rpc_payload(raw_json, client_state)
       when is_binary(raw_json) and is_map(client_state) do
-    case Jason.decode(raw_json) do
+    case JSON.decode(raw_json) do
       {:ok, %{"jsonrpc" => "2.0", "method" => method} = req} when is_binary(method) ->
         id = Map.get(req, "id")
         has_id? = Map.has_key?(req, "id")
@@ -307,7 +307,7 @@ defmodule SuperPi.RPC.Server do
 
       {:async_rpc_reply, reply, notifs, task_pid} ->
         if reply do
-          send_line(sock, Jason.encode!(reply) <> "\n")
+          send_line(sock, JSON.encode!(reply) <> "\n")
         end
 
         # Deferred events go through the live backpressure window.
@@ -318,11 +318,11 @@ defmodule SuperPi.RPC.Server do
             fn
               {:deferred_event, event}, acc ->
                 {acc2, out} = enqueue_watch_event(acc, event)
-                Enum.each(out, &send_line(sock, Jason.encode!(&1) <> "\n"))
+                Enum.each(out, &send_line(sock, JSON.encode!(&1) <> "\n"))
                 acc2
 
               notif, acc ->
-                send_line(sock, Jason.encode!(notif) <> "\n")
+                send_line(sock, JSON.encode!(notif) <> "\n")
                 acc
             end
           )
@@ -334,7 +334,7 @@ defmodule SuperPi.RPC.Server do
           {next_state, notifications} = watch_event(client_state, event_payload)
 
           Enum.each(notifications, fn notif ->
-            send_line(sock, Jason.encode!(notif) <> "\n")
+            send_line(sock, JSON.encode!(notif) <> "\n")
           end)
 
           client_loop(sock, next_state, buf)
@@ -460,7 +460,7 @@ defmodule SuperPi.RPC.Server do
       {internal_error_reply(line), client_state, []}
   catch
     :throw, {:rpc_error, code, message} ->
-      id = with {:ok, %{"id" => id}} <- Jason.decode(line), do: id, else: (_ -> nil)
+      id = with {:ok, %{"id" => id}} <- JSON.decode(line), do: id, else: (_ -> nil)
       {if(id, do: jsonrpc_error(id, code, message)), client_state, []}
 
     kind, reason ->
@@ -470,7 +470,7 @@ defmodule SuperPi.RPC.Server do
   end
 
   defp internal_error_reply(line) do
-    case Jason.decode(line) do
+    case JSON.decode(line) do
       {:ok, %{"id" => id}} -> jsonrpc_error(id, -32603, "Internal error")
       _ -> nil
     end
@@ -491,7 +491,7 @@ defmodule SuperPi.RPC.Server do
     if line == "" do
       process_lines(sock, rest, client_state)
     else
-      case Jason.decode(line) do
+      case JSON.decode(line) do
         {:ok, %{"method" => "session.submit"} = _req} ->
           parent = self()
 
@@ -510,11 +510,11 @@ defmodule SuperPi.RPC.Server do
           {reply, next_state, notifications} = safe_handle_rpc_payload(line, client_state)
 
           if reply do
-            send_line(sock, Jason.encode!(reply) <> "\n")
+            send_line(sock, JSON.encode!(reply) <> "\n")
           end
 
           Enum.each(notifications, fn notif ->
-            send_line(sock, Jason.encode!(notif) <> "\n")
+            send_line(sock, JSON.encode!(notif) <> "\n")
           end)
 
           process_lines(sock, rest, next_state)

@@ -806,7 +806,7 @@ defmodule SuperPi.CLI do
     plugins = TranscriptLogger.plugin_list(opts)
 
     if flags.json do
-      {0, Jason.encode!(plugins)}
+      {0, JSON.encode!(plugins)}
     else
       out =
         plugins
@@ -833,8 +833,8 @@ defmodule SuperPi.CLI do
 
   defp run_plugin_subcommand(["validate", path | _], _flags, _opts) do
     case TranscriptLogger.plugin_validate(path) do
-      {:ok, info} -> {0, Jason.encode!(info)}
-      {:error, info} -> {1, Jason.encode!(info)}
+      {:ok, info} -> {0, JSON.encode!(info)}
+      {:error, info} -> {1, JSON.encode!(info)}
     end
   end
 
@@ -845,11 +845,11 @@ defmodule SuperPi.CLI do
   defp run_remote_control_subcommand(["status" | _]) do
     case Process.whereis(SuperPi.RPC.Server) do
       nil ->
-        {1, Jason.encode!(%{"daemon" => "super_pi_rpc", "status" => "stopped"})}
+        {1, JSON.encode!(%{"daemon" => "super_pi_rpc", "status" => "stopped"})}
 
       pid ->
         {0,
-         Jason.encode!(%{
+         JSON.encode!(%{
            "daemon" => "super_pi_rpc",
            "status" => "ready",
            "port" => SuperPi.RPC.Server.port(pid)
@@ -860,7 +860,7 @@ defmodule SuperPi.CLI do
   defp run_remote_control_subcommand(["start" | _]) do
     {:ok, pid} = SuperPi.RPC.Server.start_link(port: 0)
     port = SuperPi.RPC.Server.port(pid)
-    {0, Jason.encode!(%{"daemon" => "super_pi_rpc", "status" => "started", "port" => port})}
+    {0, JSON.encode!(%{"daemon" => "super_pi_rpc", "status" => "started", "port" => port})}
   end
 
   defp run_remote_control_subcommand(_) do
@@ -896,7 +896,7 @@ defmodule SuperPi.CLI do
 
   defp stream_json_turn(conv_id, pid, line) do
     prompt =
-      case Jason.decode(line) do
+      case JSON.decode(line) do
         {:ok, %{"prompt" => p}} -> p
         {:ok, %{"text" => t}} -> t
         _ -> line
@@ -906,7 +906,7 @@ defmodule SuperPi.CLI do
       case Machine.submit(pid, prompt) do
         {:ok, msg} ->
           {0,
-           Jason.encode!(%{
+           JSON.encode!(%{
              "type" => "turn_result",
              "conversation_id" => conv_id,
              "message" => msg_json(msg)
@@ -914,7 +914,7 @@ defmodule SuperPi.CLI do
 
         {:error, reason} ->
           {1,
-           Jason.encode!(%{
+           JSON.encode!(%{
              "type" => "turn_error",
              "conversation_id" => conv_id,
              "error" => format_reason(reason)
@@ -922,7 +922,7 @@ defmodule SuperPi.CLI do
       end
     else
       {1,
-       Jason.encode!(%{
+       JSON.encode!(%{
          "type" => "turn_error",
          "conversation_id" => conv_id,
          "error" => "prompt must be a string"
@@ -935,17 +935,17 @@ defmodule SuperPi.CLI do
   defp msg_json(msg) when is_atom(msg), do: Atom.to_string(msg)
   defp msg_json(msg), do: msg
 
-  defp format_output(msg, "json") when is_map(msg), do: Jason.encode!(msg)
+  defp format_output(msg, "json") when is_map(msg), do: JSON.encode!(msg)
 
   defp format_output(msg, "stream-json") when is_map(msg) do
-    Jason.encode!(%{"type" => "result", "data" => msg})
+    JSON.encode!(%{"type" => "result", "data" => msg})
   end
 
   defp format_output(%{"content" => blocks}, _text_format) when is_list(blocks) do
     blocks
     |> Enum.map(fn
       %{"type" => "text", "text" => t} -> t
-      other -> Jason.encode!(other)
+      other -> JSON.encode!(other)
     end)
     |> Enum.join("\n")
   end
@@ -981,14 +981,14 @@ defmodule SuperPi.CLI do
   defp parse_settings_flag(nil), do: %{}
 
   defp parse_settings_flag(str) when is_binary(str) do
-    case Jason.decode(str) do
+    case JSON.decode(str) do
       {:ok, map} when is_map(map) ->
         map
 
       _ ->
         case File.read(Path.expand(str)) do
           {:ok, raw} ->
-            case Jason.decode(raw) do
+            case JSON.decode(raw) do
               {:ok, map} when is_map(map) -> map
               _ -> %{}
             end
@@ -1002,14 +1002,14 @@ defmodule SuperPi.CLI do
   defp parse_json_schema_flag(nil), do: nil
 
   defp parse_json_schema_flag(str) when is_binary(str) do
-    case Jason.decode(str) do
+    case JSON.decode(str) do
       {:ok, map} when is_map(map) ->
         map
 
       _ ->
         case File.read(Path.expand(str)) do
           {:ok, raw} ->
-            case Jason.decode(raw) do
+            case JSON.decode(raw) do
               {:ok, map} when is_map(map) -> map
               _ -> nil
             end

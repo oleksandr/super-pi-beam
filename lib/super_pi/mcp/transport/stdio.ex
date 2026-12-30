@@ -44,7 +44,7 @@ defmodule SuperPi.MCP.Transport.Stdio do
 
   @impl true
   def send_message(%{port: port} = state, message) do
-    Port.command(port, Jason.encode!(message) <> "\n")
+    Port.command(port, JSON.encode!(message) <> "\n")
     state
   end
 
@@ -73,7 +73,7 @@ defmodule SuperPi.MCP.Transport.Stdio do
 
   # Not JSON, or JSON that is not an object: a server that prints a banner to stdout. Ignore it.
   defp decode(line) do
-    case Jason.decode(line) do
+    case JSON.decode(line) do
       {:ok, %{} = message} -> [message]
       _ -> []
     end

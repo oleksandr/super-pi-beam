@@ -126,7 +126,7 @@ defmodule SuperPi.ACP.Server do
 
   @impl true
   def handle_info({:acp_line, line}, st) do
-    case Jason.decode(line) do
+    case JSON.decode(line) do
       {:ok, %{"method" => method} = msg} ->
         {:noreply,
          handle_message(

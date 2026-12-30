@@ -54,7 +54,7 @@ defmodule SuperPi.TUI.Owl do
         Owl.Data.tag(t, :green) |> Owl.Data.to_chardata() |> IO.iodata_to_binary()
 
       %{"type" => "tool_call", "name" => name, "arguments" => args} ->
-        Owl.Data.tag("🔧 #{name}(#{Jason.encode!(args)})", :yellow)
+        Owl.Data.tag("🔧 #{name}(#{JSON.encode!(args)})", :yellow)
         |> Owl.Data.to_chardata()
         |> IO.iodata_to_binary()
 

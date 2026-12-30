@@ -410,7 +410,7 @@ defmodule SuperPi.MCP.Manager do
           to_string(t)
 
         %{"type" => type} = block ->
-          "[#{type} content omitted] " <> Jason.encode!(Map.drop(block, ["data"]))
+          "[#{type} content omitted] " <> JSON.encode!(Map.drop(block, ["data"]))
 
         other ->
           inspect(other)

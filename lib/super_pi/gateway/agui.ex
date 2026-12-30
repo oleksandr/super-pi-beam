@@ -374,7 +374,7 @@ defmodule SuperPi.Gateway.AGUI do
 
   defp send_items(conn, items) do
     Enum.reduce_while(items, {:ok, conn}, fn item, {:ok, c} ->
-      case chunk(c, "data: " <> Jason.encode!(item) <> "\n\n") do
+      case chunk(c, "data: " <> JSON.encode!(item) <> "\n\n") do
         {:ok, next} -> {:cont, {:ok, next}}
         {:error, _} -> {:halt, :error}
       end
@@ -470,6 +470,6 @@ defmodule SuperPi.Gateway.AGUI do
   defp json(conn, status, body) do
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(status, Jason.encode!(body))
+    |> send_resp(status, JSON.encode!(body))
   end
 end

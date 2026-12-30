@@ -65,7 +65,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
       |> Enum.map(fn {entry, idx} ->
         full_step = entry_to_transcript_step(entry, idx)
         compact_step = truncate_step_for_compact(full_step)
-        {Jason.encode!(compact_step), Jason.encode!(full_step)}
+        {JSON.encode!(compact_step), JSON.encode!(full_step)}
       end)
       |> Enum.unzip()
 
@@ -241,7 +241,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
 
     case File.read(manifest_path) do
       {:ok, raw} ->
-        case Jason.decode(raw) do
+        case JSON.decode(raw) do
           {:ok, map} when is_map(map) ->
             {:ok,
              %{valid: true, name: Map.get(map, "name", Path.basename(plugin_dir)), errors: []}}
@@ -274,9 +274,9 @@ defmodule SuperPi.Plugins.TranscriptLogger do
 
     content_str =
       case entry.data["content"] do
-        list when is_list(list) -> Jason.encode!(list)
+        list when is_list(list) -> JSON.encode!(list)
         bin when is_binary(bin) -> bin
-        other -> Jason.encode!(other || entry.data)
+        other -> JSON.encode!(other || entry.data)
       end
 
     created_at =
@@ -332,7 +332,7 @@ defmodule SuperPi.Plugins.TranscriptLogger do
   defp read_json_map(path) do
     case File.read(path) do
       {:ok, raw} ->
-        case Jason.decode(raw) do
+        case JSON.decode(raw) do
           {:ok, map} when is_map(map) -> map
           _ -> %{}
         end

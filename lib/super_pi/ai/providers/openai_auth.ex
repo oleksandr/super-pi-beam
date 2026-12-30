@@ -199,7 +199,7 @@ defmodule SuperPi.AI.Providers.OpenAI.Auth do
 
   defp jwt_ttl_ms(payload, ttl) do
     with {:ok, decoded} <- Base.url_decode64(payload, padding: false),
-         {:ok, %{"exp" => exp}} when is_integer(exp) <- Jason.decode(decoded) do
+         {:ok, %{"exp" => exp}} when is_integer(exp) <- JSON.decode(decoded) do
       remaining = exp * 1_000 - Clock.system_ms()
 
       if remaining <= 0,

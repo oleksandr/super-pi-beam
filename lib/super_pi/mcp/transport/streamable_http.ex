@@ -409,7 +409,7 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
         :post,
         ctx.url,
         request_headers(ctx, message, session_id),
-        Jason.encode!(message)
+        JSON.encode!(message)
       )
 
     acc = %{
@@ -520,7 +520,7 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
   end
 
   defp decode_messages(data) do
-    case Jason.decode(data) do
+    case JSON.decode(data) do
       {:ok, %{} = message} -> {:ok, [message]}
       {:ok, list} when is_list(list) -> {:ok, Enum.filter(list, &is_map/1)}
       _ -> :error

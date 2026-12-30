@@ -123,9 +123,9 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     def sse(events, chunk_size \\ 37) do
       events
       |> Enum.map_join("", fn
-        {name, data} when is_binary(name) -> "event: #{name}\ndata: #{Jason.encode!(data)}\n\n"
+        {name, data} when is_binary(name) -> "event: #{name}\ndata: #{JSON.encode!(data)}\n\n"
         :done -> "data: [DONE]\n\n"
-        data -> "data: #{Jason.encode!(data)}\n\n"
+        data -> "data: #{JSON.encode!(data)}\n\n"
       end)
       |> split(chunk_size)
     end

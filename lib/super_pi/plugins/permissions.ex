@@ -622,7 +622,7 @@ defmodule SuperPi.Plugins.Permissions do
     file_settings =
       case File.read(settings_path) do
         {:ok, raw} ->
-          case Jason.decode(raw) do
+          case JSON.decode(raw) do
             {:ok, map} when is_map(map) -> map
             _ -> %{}
           end

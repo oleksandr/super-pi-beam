@@ -32,7 +32,7 @@ defmodule SuperPi.Compaction do
   Estimates token count for an entry (`~4 chars per token` heuristic).
   """
   def estimate_entry_tokens(%Entry{data: data}) when is_map(data) do
-    json_bytes = byte_size(Jason.encode!(data))
+    json_bytes = byte_size(JSON.encode!(data))
     max(div(json_bytes, 4), 1)
   end
 

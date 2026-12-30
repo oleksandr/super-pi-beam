@@ -57,7 +57,7 @@ defmodule SuperPi.Event.History do
                 "type" => "function",
                 "function" => %{
                   "name" => &1["name"],
-                  "arguments" => Jason.encode!(&1["arguments"] || %{})
+                  "arguments" => JSON.encode!(&1["arguments"] || %{})
                 }
               }
             )

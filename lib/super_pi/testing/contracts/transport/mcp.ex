@@ -39,7 +39,7 @@ defmodule SuperPi.Testing.Contracts.Transport.MCP do
     }
 
     {:reply, %{"result" => result}, state} =
-      Server.handle_mcp_line(Jason.encode!(request), session.state)
+      Server.handle_mcp_line(JSON.encode!(request), session.state)
 
     if result["isError"] == true, do: raise("harness_task failed: #{inspect(result)}")
     text = Enum.map_join(result["content"], "", &(&1["text"] || ""))

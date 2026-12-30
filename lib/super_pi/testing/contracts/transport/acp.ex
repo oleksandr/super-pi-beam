@@ -30,7 +30,7 @@ defmodule SuperPi.Testing.Contracts.Transport.ACP do
     me = self()
 
     {:ok, server} =
-      Server.start_link(send: fn line -> send(me, {:acp_out, Jason.decode!(line)}) end)
+      Server.start_link(send: fn line -> send(me, {:acp_out, JSON.decode!(line)}) end)
 
     session = %{server: server, next_id: 1}
 
@@ -73,7 +73,7 @@ defmodule SuperPi.Testing.Contracts.Transport.ACP do
 
   defp request(%{server: server, next_id: id} = session, method, params) do
     line =
-      Jason.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params})
+      JSON.encode!(%{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params})
 
     send(server, {:acp_line, line})
     {response, notes} = await(id, [])

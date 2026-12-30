@@ -144,6 +144,6 @@ defmodule SuperPi.Triggers do
   defp reply(conn, status, code, message) do
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(status, Jason.encode!(%{"status" => code, "message" => message}))
+    |> send_resp(status, JSON.encode!(%{"status" => code, "message" => message}))
   end
 end

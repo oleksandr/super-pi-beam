@@ -77,7 +77,7 @@ defmodule SuperPi.MCP.Server do
       else
         case handle_mcp_line(trimmed, state) do
           {:reply, reply_map, next_state} ->
-            output = Jason.encode!(reply_map)
+            output = JSON.encode!(reply_map)
             IO.puts(:stdio, output)
             {:cont, next_state}
 
@@ -96,7 +96,7 @@ defmodule SuperPi.MCP.Server do
   Pure handler suitable for unit tests and property testing.
   """
   def handle_mcp_line(raw_json, state) when is_binary(raw_json) and is_map(state) do
-    case Jason.decode(raw_json) do
+    case JSON.decode(raw_json) do
       {:ok, %{"jsonrpc" => "2.0", "method" => method} = req} ->
         id = Map.get(req, "id")
         params = Map.get(req, "params", %{})
@@ -283,7 +283,7 @@ defmodule SuperPi.MCP.Server do
     case uri do
       "superpi://workspace/context" ->
         content =
-          Jason.encode!(%{
+          JSON.encode!(%{
             "status" => "ready",
             "working_directory" => workspace_root(),
             "workspace_paths" => Discovery.default_workspace_paths(),
@@ -305,7 +305,7 @@ defmodule SuperPi.MCP.Server do
         {:reply, reply, state}
 
       "superpi://workspace/tools" ->
-        content = Jason.encode!(Tools.active_llm_tools())
+        content = JSON.encode!(Tools.active_llm_tools())
 
         reply =
           jsonrpc_result(id, %{
@@ -782,7 +782,7 @@ defmodule SuperPi.MCP.Server do
       {:ok,
        conv_id
        |> TranscriptLogger.transcript_steps()
-       |> Enum.map_join("", &(Jason.encode!(&1) <> "\n"))}
+       |> Enum.map_join("", &(JSON.encode!(&1) <> "\n"))}
     else
       _ -> :error
     end

@@ -44,7 +44,7 @@ defmodule SuperPi.Testing.Contracts.Transport.AGUI do
 
     conn =
       :post
-      |> conn("/agui/v1/run", Jason.encode!(body))
+      |> conn("/agui/v1/run", JSON.encode!(body))
       |> put_req_header("content-type", "application/json")
       |> Router.call(Router.init([]))
 
@@ -52,7 +52,7 @@ defmodule SuperPi.Testing.Contracts.Transport.AGUI do
 
     events =
       for "data: " <> json <- String.split(conn.resp_body, "\n\n", trim: true),
-          do: Jason.decode!(json)
+          do: JSON.decode!(json)
 
     unless match?(%{"type" => "RUN_FINISHED"}, List.last(events)),
       do: raise("AG-UI run did not finish: #{inspect(List.last(events))}")

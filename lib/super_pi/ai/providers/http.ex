@@ -126,7 +126,7 @@ defmodule SuperPi.AI.Providers.HTTP do
   defp error_message(resp) do
     raw = Req.Response.get_private(resp, :raw, "")
 
-    case Jason.decode(raw) do
+    case JSON.decode(raw) do
       {:ok, %{"error" => %{"message" => message}}} when is_binary(message) -> message
       {:ok, %{"error" => message}} when is_binary(message) -> message
       _ -> String.slice(raw, 0, 500)

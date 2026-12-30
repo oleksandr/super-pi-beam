@@ -57,7 +57,7 @@ defmodule SuperPi.Testing.Contracts.Transport.RPC do
 
   defp call(state, id, method, params) do
     payload = %{"jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params}
-    Server.handle_rpc_payload(Jason.encode!(payload), state)
+    Server.handle_rpc_payload(JSON.encode!(payload), state)
   end
 
   @impl true

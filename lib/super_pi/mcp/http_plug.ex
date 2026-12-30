@@ -110,7 +110,7 @@ defmodule SuperPi.MCP.HTTPPlug do
     case conn.body_params do
       %Plug.Conn.Unfetched{} ->
         with {:ok, raw, conn} <- read_body(conn),
-             {:ok, decoded} <- Jason.decode(raw) do
+             {:ok, decoded} <- JSON.decode(raw) do
           messages(decoded, conn)
         else
           _ -> {:error, 400, "Parse error: the body is not JSON", conn}
@@ -204,7 +204,7 @@ defmodule SuperPi.MCP.HTTPPlug do
           {replies, state, ended?}
 
         kind ->
-          case Server.handle_mcp_line(Jason.encode!(message), state) do
+          case Server.handle_mcp_line(JSON.encode!(message), state) do
             {:reply, reply, state} ->
               {if(kind == :request or invalid?(reply), do: [reply | replies], else: replies),
                state, ended?}
@@ -259,7 +259,7 @@ defmodule SuperPi.MCP.HTTPPlug do
       |> put_resp_header("cache-control", "no-cache")
       |> send_chunked(status)
 
-    case chunk(conn, "event: message\ndata: " <> Jason.encode!(body) <> "\n\n") do
+    case chunk(conn, "event: message\ndata: " <> JSON.encode!(body) <> "\n\n") do
       {:ok, conn} -> conn
       {:error, _closed} -> conn
     end
@@ -310,7 +310,7 @@ defmodule SuperPi.MCP.HTTPPlug do
   # --- Responses ---
 
   defp json(conn, status, body) do
-    conn |> put_resp_content_type("application/json") |> send_resp(status, Jason.encode!(body))
+    conn |> put_resp_content_type("application/json") |> send_resp(status, JSON.encode!(body))
   end
 
   # A transport-level failure. It is a JSON-RPC error with no id, as the spec shows for these.
@@ -323,7 +323,7 @@ defmodule SuperPi.MCP.HTTPPlug do
 
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(status, Jason.encode!(body))
+    |> send_resp(status, JSON.encode!(body))
     |> halt()
   end
 

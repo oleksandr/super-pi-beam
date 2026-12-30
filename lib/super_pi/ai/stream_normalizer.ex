@@ -114,14 +114,14 @@ defmodule SuperPi.AI.StreamNormalizer do
   def parse_partial_json(raw) when is_binary(raw) do
     trimmed = String.trim(raw)
 
-    case Jason.decode(trimmed) do
+    case JSON.decode(trimmed) do
       {:ok, map} when is_map(map) ->
         map
 
       _ ->
         repaired = repair_truncated_json(trimmed)
 
-        case Jason.decode(repaired) do
+        case JSON.decode(repaired) do
           {:ok, map} when is_map(map) -> map
           _ -> %{}
         end
@@ -278,7 +278,7 @@ defmodule SuperPi.AI.StreamNormalizer do
     if payload == "[DONE]" do
       finalize_stream(state)
     else
-      case Jason.decode(payload) do
+      case JSON.decode(payload) do
         {:ok, decoded} when is_map(decoded) ->
           normalize_provider_event(state, decoded)
 
@@ -675,7 +675,7 @@ defmodule SuperPi.AI.StreamNormalizer do
     id = Map.get(fc, "id") || "fc_#{tool_count}"
     args = Map.get(fc, "args", %{})
     sig = Map.get(part, "thoughtSignature") || Map.get(fc, "thoughtSignature")
-    raw_json = Jason.encode!(args)
+    raw_json = JSON.encode!(args)
 
     block =
       %{
@@ -926,7 +926,7 @@ defmodule SuperPi.AI.StreamNormalizer do
     if String.trim(raw) == "" do
       {:ok, %{}}
     else
-      case Jason.decode(raw) do
+      case JSON.decode(raw) do
         {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
         _ -> :error
       end

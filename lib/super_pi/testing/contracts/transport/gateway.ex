@@ -43,7 +43,7 @@ defmodule SuperPi.Testing.Contracts.Transport.Gateway do
 
     conn =
       :post
-      |> conn("/v1/chat/completions", Jason.encode!(body))
+      |> conn("/v1/chat/completions", JSON.encode!(body))
       |> put_req_header("content-type", "application/json")
       |> put_req_header("x-session-id", session.session_id)
       |> Router.call(Router.init([]))
@@ -53,7 +53,7 @@ defmodule SuperPi.Testing.Contracts.Transport.Gateway do
   end
 
   defp reply(body, false) do
-    decoded = Jason.decode!(body)
+    decoded = JSON.decode!(body)
     %{text: get_in(decoded, ["choices", Access.at(0), "message", "content"]), chunks: nil}
   end
 
@@ -61,7 +61,7 @@ defmodule SuperPi.Testing.Contracts.Transport.Gateway do
     chunks =
       for "data: " <> data <- String.split(body, "\n", trim: true),
           data != "[DONE]",
-          content = get_in(Jason.decode!(data), ["choices", Access.at(0), "delta", "content"]),
+          content = get_in(JSON.decode!(data), ["choices", Access.at(0), "delta", "content"]),
           is_binary(content) and content != "",
           do: content
 

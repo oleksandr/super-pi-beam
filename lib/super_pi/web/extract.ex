@@ -237,7 +237,7 @@ defmodule SuperPi.Web.Extract do
   defp convert(:json, _format, body, ct, _base) do
     text = decode_text(body, ct, false)
 
-    case Jason.decode(text) do
+    case JSON.decode(text) do
       {:ok, data} -> {nil, Jason.encode!(data, pretty: true), []}
       {:error, _} -> {nil, text, []}
     end

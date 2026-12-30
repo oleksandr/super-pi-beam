@@ -326,7 +326,7 @@ defmodule SuperPi.CommandRules do
   end
 
   defp decode(data) do
-    with {:ok, %{"version" => 1, "allow" => rules}} when is_list(rules) <- Jason.decode(data),
+    with {:ok, %{"version" => 1, "allow" => rules}} when is_list(rules) <- JSON.decode(data),
          true <- Enum.all?(rules, &valid_rule?/1) do
       {:ok, rules}
     else

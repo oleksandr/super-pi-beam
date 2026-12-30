@@ -78,7 +78,7 @@ defmodule SuperPi.Workers.MemoryHarvestWorker do
   @spec parse(String.t()) :: {:ok, [map()]} | {:error, :bad_reply}
   def parse(reply) when is_binary(reply) do
     with [json] <- Regex.run(~r/\{.*\}/s, reply, capture: :first),
-         {:ok, %{"facts" => facts}} when is_list(facts) <- Jason.decode(json) do
+         {:ok, %{"facts" => facts}} when is_list(facts) <- JSON.decode(json) do
       {:ok, facts |> Enum.filter(&valid_fact?/1) |> Enum.take(M.config(:harvest_max_facts))}
     else
       _ -> {:error, :bad_reply}

@@ -94,8 +94,8 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
         "tables" => tables,
         "global_seq" => global_seq()
       }
-      |> Jason.encode!()
-      |> Jason.decode!()
+      |> JSON.encode!()
+      |> JSON.decode!()
     end
 
     @doc """

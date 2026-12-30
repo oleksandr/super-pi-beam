@@ -184,7 +184,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     defp tool_call(st, id, name, args) do
       {closed, st} = close_block(st)
       n = st.tool_count
-      json = if is_binary(args), do: args, else: Jason.encode!(args)
+      json = if is_binary(args), do: args, else: JSON.encode!(args)
       {first, second} = String.split_at(json, div(String.length(json), 2))
       st = %{st | tool_count: n + 1}
       {bytes, st} = encode_tool_call(st, id, n, name, json, {first, second})
@@ -270,7 +270,7 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
 
     defp encode_tool_call(%{format: :gemini} = st, id, _n, name, json, _pieces) do
       # A Gemini call carries an object. Raw text that is not JSON can only go out as a string.
-      args = with {:ok, decoded} <- Jason.decode(json), do: decoded, else: (_ -> json)
+      args = with {:ok, decoded} <- JSON.decode(json), do: decoded, else: (_ -> json)
       call = %{"name" => name, "args" => args}
       # Gemini ids are optional. The normalizer invents `fc_N` when the API sends none.
       call = if id, do: Map.put(call, "id", id), else: call
@@ -442,25 +442,25 @@ if Mix.env() == :test or Application.compile_env(:super_pi, :testing, false) do
     """
     @spec error_response(format(), pos_integer(), String.t()) :: String.t()
     def error_response(:anthropic, _status, message) do
-      Jason.encode!(%{
+      JSON.encode!(%{
         "type" => "error",
         "error" => %{"type" => "api_error", "message" => message}
       })
     end
 
     def error_response(:gemini, status, message) do
-      Jason.encode!(%{"error" => %{"code" => status, "message" => message}})
+      JSON.encode!(%{"error" => %{"code" => status, "message" => message}})
     end
 
     def error_response(_format, _status, message) do
-      Jason.encode!(%{"error" => %{"message" => message, "type" => "api_error"}})
+      JSON.encode!(%{"error" => %{"message" => message, "type" => "api_error"}})
     end
 
     # --- Framing ---
 
-    defp event(name, payload), do: ["event: ", name, "\ndata: ", Jason.encode!(payload), "\n\n"]
+    defp event(name, payload), do: ["event: ", name, "\ndata: ", JSON.encode!(payload), "\n\n"]
 
-    defp data(payload), do: ["data: ", Jason.encode!(payload), "\n\n"]
+    defp data(payload), do: ["data: ", JSON.encode!(payload), "\n\n"]
 
     defp gemini_chunk(candidate) do
       data(%{"candidates" => [Map.put(candidate, "index", 0)]})

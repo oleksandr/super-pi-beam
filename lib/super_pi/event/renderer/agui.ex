@@ -3,7 +3,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   Renders events as [AG-UI](https://docs.ag-ui.com) events, for `SuperPi.Gateway.AGUI`.
 
   Each output item is a map with a `"type"` (`RUN_STARTED`, `TEXT_MESSAGE_CONTENT`, ...) and the
-  fields of that event in camelCase, ready for `Jason.encode!/1` and an SSE `data:` line.
+  fields of that event in camelCase, ready for `JSON.encode!/1` and an SSE `data:` line.
 
   ## Mapping
 
@@ -177,7 +177,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
           {[], st}
 
         _ ->
-          args = Jason.encode!(Map.get(data, "arguments") || %{})
+          args = JSON.encode!(Map.get(data, "arguments") || %{})
 
           {[
              item("TOOL_CALL_START", %{"toolCallId" => call_id, "toolCallName" => name}),
@@ -410,7 +410,7 @@ defmodule SuperPi.Event.Renderer.AGUI do
   defp put_call(st, id, info), do: %{st | calls: Map.put(st.calls, id, info)}
 
   defp tool_result(st, call_id, output) do
-    content = if is_binary(output), do: output, else: Jason.encode!(output)
+    content = if is_binary(output), do: output, else: JSON.encode!(output)
 
     item("TOOL_CALL_RESULT", %{
       "messageId" => "tool-#{call_id}-#{st.seq}",

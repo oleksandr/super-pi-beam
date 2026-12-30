@@ -428,7 +428,7 @@ defmodule SuperPi.Plugins.Hooks do
 
       case result do
         {:ok, %{exit: 0, out: out}} ->
-          case Jason.decode(String.trim(out)) do
+          case JSON.decode(String.trim(out)) do
             {:ok, map} when is_map(map) -> {:ok, map}
             _ -> {:ok, %{}}
           end
@@ -465,7 +465,7 @@ defmodule SuperPi.Plugins.Hooks do
 
       case File.read(file) do
         {:ok, raw} ->
-          case Jason.decode(raw) do
+          case JSON.decode(raw) do
             {:ok, map} when is_map(map) ->
               map
               |> Enum.sort_by(fn {k, _} -> k end)
@@ -496,7 +496,7 @@ defmodule SuperPi.Plugins.Hooks do
 
       case File.read(file) do
         {:ok, raw} ->
-          case Jason.decode(raw) do
+          case JSON.decode(raw) do
             {:ok, map} when is_map(map) ->
               map
               |> Enum.sort_by(fn {k, _} -> k end)
