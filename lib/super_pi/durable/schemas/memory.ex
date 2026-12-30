@@ -48,6 +48,7 @@ defmodule SuperPi.Durable.Schemas.Memory do
     memory
     |> cast(attrs, @fields)
     |> validate_required([:scope_kind, :slug, :title, :body, :created_seq, :updated_seq])
+    |> validate_inclusion(:scope_kind, ~w(owner global))
     |> validate_number(:confidence, greater_than_or_equal_to: 0.0, less_than_or_equal_to: 1.0)
     |> unique_constraint([:scope_kind, :scope_id, :slug],
       name: :memories_scope_kind_scope_id_slug_index
@@ -79,5 +80,18 @@ defmodule SuperPi.Durable.Schemas.MemoryLink do
     link
     |> cast(attrs, [:from_id, :to_id, :rel, :created_seq])
     |> validate_required([:from_id, :to_id, :rel, :created_seq])
+    |> validate_inclusion(:rel, ~w(related derived_from supersedes))
+    |> validate_not_self_link()
+  end
+
+  defp validate_not_self_link(changeset) do
+    from_id = get_field(changeset, :from_id)
+    to_id = get_field(changeset, :to_id)
+
+    if not is_nil(from_id) and from_id == to_id do
+      add_error(changeset, :to_id, "cannot link a memory note to itself")
+    else
+      changeset
+    end
   end
 end

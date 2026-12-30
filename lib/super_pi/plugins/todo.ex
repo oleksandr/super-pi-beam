@@ -58,6 +58,9 @@ defmodule SuperPi.Plugins.Todo do
     {:ok, Map.put(agent_cfg, "tools", updated_tools)}
   end
 
+  @todos_max 200
+  @todo_text_bytes_max 1_000
+
   @impl true
   def wrap_tool("todo", args, _next, ctx) do
     args = if is_map(args), do: args, else: %{}
@@ -70,25 +73,44 @@ defmodule SuperPi.Plugins.Todo do
 
     case action do
       "add" when is_binary(text) and byte_size(text) > 0 ->
-        next_id = (Enum.map(todos, & &1["id"]) |> Enum.max(fn -> 0 end)) + 1
-        new_item = %{"id" => next_id, "text" => text, "done" => false}
-        list = todos ++ [new_item]
-
-        case save_todos(conv_id, list) do
-          :ok ->
+        cond do
+          length(todos) >= @todos_max ->
             %{
-              "output" => "Added todo ##{next_id}: #{text}",
-              "structured_output" => %{"todos" => list, "action" => action},
-              "details" => %{"action" => action, "count" => length(list)}
+              "output" => "Todo list is full (max #{@todos_max} items).",
+              "structured_output" => %{"action" => action, "error" => "limit_exceeded"},
+              "details" => %{"action" => action, "count" => length(todos)},
+              "is_error" => true
             }
 
-          {:error, err} ->
+          byte_size(text) > @todo_text_bytes_max ->
             %{
-              "output" => "Failed to save todo item: #{inspect(err)}",
-              "structured_output" => %{"action" => action, "error" => inspect(err)},
+              "output" => "Todo text exceeds #{@todo_text_bytes_max} bytes.",
+              "structured_output" => %{"action" => action, "error" => "text_too_long"},
               "details" => %{"action" => action},
               "is_error" => true
             }
+
+          true ->
+            next_id = (Enum.map(todos, & &1["id"]) |> Enum.max(fn -> 0 end)) + 1
+            new_item = %{"id" => next_id, "text" => text, "done" => false}
+            list = todos ++ [new_item]
+
+            case save_todos(conv_id, list) do
+              :ok ->
+                %{
+                  "output" => "Added todo ##{next_id}: #{text}",
+                  "structured_output" => %{"todos" => list, "action" => action},
+                  "details" => %{"action" => action, "count" => length(list)}
+                }
+
+              {:error, err} ->
+                %{
+                  "output" => "Failed to save todo item: #{inspect(err)}",
+                  "structured_output" => %{"action" => action, "error" => inspect(err)},
+                  "details" => %{"action" => action},
+                  "is_error" => true
+                }
+            end
         end
 
       "toggle" ->

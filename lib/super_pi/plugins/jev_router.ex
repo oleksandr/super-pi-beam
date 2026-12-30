@@ -35,7 +35,13 @@ defmodule SuperPi.Plugins.JevRouter do
 
   @impl true
   def before_request(derived_context, ctx) do
-    config = Map.get(ctx, :config, [])
+    config =
+      case Map.get(ctx, :config, []) do
+        cfg when is_list(cfg) -> cfg
+        cfg when is_map(cfg) -> Map.to_list(cfg)
+        _ -> []
+      end
+
     fallback_opts = Map.get(ctx, :jev_opts, [])
     merged_opts = Keyword.merge(fallback_opts, config)
 

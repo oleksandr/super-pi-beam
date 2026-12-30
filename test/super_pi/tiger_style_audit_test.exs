@@ -94,4 +94,28 @@ defmodule SuperPi.TigerStyleAuditTest do
     assert violations == [],
            "Implicit :infinity stop calls found:\n" <> Enum.join(violations, "\n")
   end
+
+  test "zero implicit-timeout GenServer.call/2 or :gen_statem.call/2 calls in production code" do
+    violations =
+      Enum.flat_map(@prod_files, fn path ->
+        ast = Code.string_to_quoted!(File.read!(path), file: path)
+
+        {_ast, acc} =
+          Macro.prewalk(ast, [], fn
+            {{:., meta, [:gen_statem, :call]}, _, [_pid, _req]} = node, acc ->
+              {node, ["#{path}:#{meta[:line]}: :gen_statem.call/2 (missing timeout_ms)" | acc]}
+
+            {{:., meta, [{:__aliases__, _, [:GenServer]}, :call]}, _, [_pid, _req]} = node, acc ->
+              {node, ["#{path}:#{meta[:line]}: GenServer.call/2 (missing timeout_ms)" | acc]}
+
+            node, acc ->
+              {node, acc}
+          end)
+
+        acc
+      end)
+
+    assert violations == [],
+           "Implicit-timeout OTP call/2 found:\n" <> Enum.join(violations, "\n")
+  end
 end

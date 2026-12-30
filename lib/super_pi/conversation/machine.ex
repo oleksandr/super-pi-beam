@@ -247,8 +247,9 @@ defmodule SuperPi.Conversation.Machine do
   @doc """
   Returns the current `{:state, data}` snapshot of the `:gen_statem`.
   """
-  def get_state(pid_or_via) do
-    :gen_statem.call(pid_or_via, :get_state)
+  def get_state(pid_or_via, timeout_ms \\ 5_000)
+      when is_integer(timeout_ms) and timeout_ms > 0 do
+    :gen_statem.call(pid_or_via, :get_state, timeout_ms)
   end
 
   @doc """

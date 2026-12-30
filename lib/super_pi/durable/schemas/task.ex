@@ -65,6 +65,7 @@ defmodule SuperPi.Durable.Schemas.Task do
     timestamps(type: :utc_datetime_usec)
   end
 
+  @all_statuses ~w(pending running waiting sleeping completing completed failed aborted cancelled orphaned)
   @terminal_statuses ~w(completed failed aborted cancelled orphaned)
   @unleased %{lease: nil, lease_expires_ms: nil}
 
@@ -101,6 +102,9 @@ defmodule SuperPi.Durable.Schemas.Task do
       :updated_seq
     ])
     |> validate_required([:conversation_id, :kind, :status, :phase, :created_seq, :updated_seq])
+    |> validate_inclusion(:status, @all_statuses)
+    |> validate_number(:attempt, greater_than_or_equal_to: 0)
+    |> validate_number(:restart_limit, greater_than_or_equal_to: 0)
   end
 
   # A settled task has no owner any more. Clearing the lease with the status keeps a finished

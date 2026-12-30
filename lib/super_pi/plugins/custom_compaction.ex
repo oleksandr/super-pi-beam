@@ -37,7 +37,13 @@ defmodule SuperPi.Plugins.CustomCompaction do
   @doc """
   Builds a distilled milestone summary from a list of conversation entries.
   """
-  def build_milestone_summary(entries, opts \\ []) when is_list(entries) do
+  def build_milestone_summary(entries, opts \\ [])
+
+  def build_milestone_summary([], _opts) do
+    %{summary: "", modified_files: [], decisions: [], turn_count: 0, head_entry_id: nil}
+  end
+
+  def build_milestone_summary(entries, opts) when is_list(entries) do
     turn_count = Enum.count(entries, fn e -> entry_kind(e) == "pi.message" end)
 
     modified_files =

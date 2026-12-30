@@ -102,7 +102,10 @@ defmodule SuperPi.Plugins.Profiles do
         {:error, _} ->
           case available(agent) do
             [first | _] ->
-              select(agent, first["id"]) |> elem(1)
+              case select(agent, first["id"]) do
+                {:ok, updated} -> updated
+                {:error, _} -> agent
+              end
 
             [] ->
               Map.merge(agent, %{

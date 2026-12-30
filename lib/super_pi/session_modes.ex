@@ -105,8 +105,14 @@ defmodule SuperPi.SessionModes do
              &ExecutionMode.rank_of(&1["executionMode"]),
              :desc
            ) do
-        [first | _] -> select(agent, first["id"]) |> elem(1)
-        [] -> ExecutionMode.enforce_policy(agent)
+        [first | _] ->
+          case select(agent, first["id"]) do
+            {:ok, updated} -> updated
+            {:error, _} -> ExecutionMode.enforce_policy(agent)
+          end
+
+        [] ->
+          ExecutionMode.enforce_policy(agent)
       end
     end
   end

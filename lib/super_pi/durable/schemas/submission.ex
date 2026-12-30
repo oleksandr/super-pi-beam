@@ -53,6 +53,7 @@ defmodule SuperPi.Durable.Schemas.Submission do
       :created_seq,
       :updated_seq
     ])
+    |> validate_inclusion(:status, ~w(queued placed done failed aborted))
   end
 
   def transition_changeset(submission, _from, _to, params) do
