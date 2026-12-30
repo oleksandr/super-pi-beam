@@ -438,4 +438,94 @@ defmodule SuperPi.Gateway.RouterEndpointsTest do
       assert conversation_count() == before
     end
   end
+
+  describe "handle_errors/2" do
+    test "formats exception reasons as a 400 OpenAI error" do
+      conn =
+        conn(:post, "/v1/chat/completions")
+        |> Router.handle_errors(%{
+          kind: :error,
+          reason: %RuntimeError{message: "boom"},
+          stack: []
+        })
+
+      assert conn.status == 400
+
+      assert %{
+               "error" => %{
+                 "code" => "invalid_request",
+                 "type" => "invalid_request_error",
+                 "message" => "Bad Request: boom"
+               }
+             } = json(conn)
+    end
+
+    test "formats non-exception reasons safely without crashing" do
+      conn =
+        conn(:post, "/v1/chat/completions")
+        |> Router.handle_errors(%{kind: :throw, reason: :unexpected_throw, stack: []})
+
+      assert conn.status == 400
+
+      assert %{
+               "error" => %{
+                 "code" => "invalid_request",
+                 "type" => "invalid_request_error",
+                 "message" => "Bad Request: :unexpected_throw"
+               }
+             } = json(conn)
+    end
+  end
+
+  describe "POST /v1/chat/completions: ephemeral title generation" do
+    test "returns a sync completion without creating a conversation" do
+      before = conversation_count()
+
+      conn =
+        request(:post, "/v1/chat/completions", %{
+          "model" => "super-pi-code",
+          "messages" => [
+            %{"role" => "system", "content" => "You are a title generator for chats."},
+            %{"role" => "user", "content" => "Help me refactor router.ex"}
+          ]
+        })
+
+      assert conn.status == 200
+      assert conversation_count() == before
+
+      assert %{
+               "id" => "chatcmpl-title-" <> _,
+               "object" => "chat.completion",
+               "choices" => [
+                 %{
+                   "index" => 0,
+                   "message" => %{"role" => "assistant", "content" => title},
+                   "finish_reason" => "stop"
+                 }
+               ]
+             } = json(conn)
+
+      assert is_binary(title) and title != ""
+    end
+
+    test "streams SSE chunks and [DONE] without creating a conversation" do
+      before = conversation_count()
+
+      conn =
+        request(:post, "/v1/chat/completions", %{
+          "model" => "super-pi-code",
+          "stream" => true,
+          "messages" => [
+            %{"role" => "system", "content" => "You are a title generator for chats."},
+            %{"role" => "user", "content" => "Help me refactor router.ex"}
+          ]
+        })
+
+      assert conn.status == 200
+      assert conversation_count() == before
+      assert ["text/event-stream" <> _] = get_resp_header(conn, "content-type")
+      assert conn.resp_body =~ "chatcmpl-title-"
+      assert conn.resp_body =~ "data: [DONE]\n\n"
+    end
+  end
 end
