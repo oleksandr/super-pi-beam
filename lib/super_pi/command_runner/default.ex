@@ -11,6 +11,8 @@ defmodule SuperPi.CommandRunner.Default do
 
   alias SuperPi.Clock
 
+  @default_timeout_ms 600_000
+
   @impl true
   def run([exe | args], opts) do
     case System.find_executable(exe) do
@@ -27,7 +29,7 @@ defmodule SuperPi.CommandRunner.Default do
     # A timer message instead of a clock read: the wait ends on whichever message arrives first. The
     # timer goes through the Clock seam, so a test with a virtual clock controls the timeout too.
     ref = make_ref()
-    timer = start_timer(Keyword.get(opts, :timeout, :infinity), ref)
+    timer = start_timer(Keyword.get(opts, :timeout, @default_timeout_ms), ref)
 
     try do
       collect(port, os_pid, ref, "")

@@ -19,6 +19,7 @@ defmodule SuperPi.Event.Subscription do
   """
 
   use GenServer
+  require Logger
 
   alias SuperPi.Clock
   alias SuperPi.Config
@@ -92,7 +93,10 @@ defmodule SuperPi.Event.Subscription do
   def handle_info({:DOWN, _ref, :process, consumer, _reason}, %{consumer: consumer} = state),
     do: {:stop, :normal, state}
 
-  def handle_info(_other, state), do: {:noreply, state}
+  def handle_info(other, state) do
+    Logger.debug("[Event.Subscription] ignoring unexpected message: #{inspect(other)}")
+    {:noreply, state}
+  end
 
   @impl GenServer
   def handle_call(:stats, _from, state) do

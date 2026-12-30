@@ -176,19 +176,23 @@ defmodule SuperPi.Telemetry do
   end
 
   defp describe_llm({:ok, message}) when is_map(message) do
-    usage = Map.get(message, "usage") || %{}
-    {:ok, count(usage, "input_tokens"), count(usage, "output_tokens")}
+    usage = Map.get(message, "usage") || Map.get(message, :usage) || %{}
+
+    {:ok, count(usage, "input_tokens", :input_tokens),
+     count(usage, "output_tokens", :output_tokens)}
   end
 
   defp describe_llm({:error, reason}), do: {{:error, reason}, 0, 0}
   defp describe_llm(_other), do: {:ok, 0, 0}
 
-  defp count(usage, key) when is_map(usage) do
-    case Map.get(usage, key) || Map.get(usage, String.to_atom(key)) do
+  defp count(usage, string_key, atom_key) when is_map(usage) do
+    case Map.get(usage, string_key) || Map.get(usage, atom_key) do
       n when is_integer(n) and n >= 0 -> n
       _ -> 0
     end
   end
+
+  defp count(_usage, _string_key, _atom_key), do: 0
 
   defp mark(:ok), do: :ok
   defp mark({:error, reason}), do: Tracer.set_status(OpenTelemetry.status(:error, format(reason)))

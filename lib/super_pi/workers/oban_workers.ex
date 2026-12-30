@@ -163,13 +163,18 @@ defmodule SuperPi.Workers.SubagentWorker do
 
   @max_summary_chars 8_000
   @poll_ms 200
+  @default_timeout_ms_max 600_000
+  @default_kill_slack_ms 30_000
 
   # Oban kills a job that outlives the child's own deadline by this much (`:subagent_kill_slack_ms`).
   @impl Oban.Worker
-  def timeout(%Oban.Job{args: %{"timeout_ms" => ms}}) when is_integer(ms),
-    do: ms + SuperPi.Config.get(:subagent_kill_slack_ms, 30_000)
+  def timeout(%Oban.Job{args: %{"timeout_ms" => ms}}) when is_integer(ms) and ms > 0,
+    do: ms + SuperPi.Config.get(:subagent_kill_slack_ms, @default_kill_slack_ms)
 
-  def timeout(_job), do: :infinity
+  def timeout(_job) do
+    SuperPi.Config.get(:subagent_default_timeout_ms, @default_timeout_ms_max) +
+      SuperPi.Config.get(:subagent_kill_slack_ms, @default_kill_slack_ms)
+  end
 
   @impl Oban.Worker
   def perform(%Oban.Job{

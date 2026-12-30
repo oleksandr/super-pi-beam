@@ -25,6 +25,8 @@ defmodule SuperPi.Gateway.Router do
   alias SuperPi.SessionModes
   alias SuperPi.Repo
 
+  @session_lock_retries_max 50
+
   plug(Plug.Logger, log: :debug)
   plug(:match)
   plug(:trace_request)
@@ -716,29 +718,35 @@ defmodule SuperPi.Gateway.Router do
         # Sessions are per principal: two clients that pick the same id do not share a conversation.
         # Stored in the database (`SuperPi.Gateway.Sessions`): survives a restart and is shared by
         # every node. The local lock only avoids creating a conversation twice on this node.
-        :global.trans(
-          {{:gateway_session, {principal, session_id}}, self()},
-          fn ->
-            {conv_id, new?} =
-              Sessions.fetch_or_create(principal, session_id, fn ->
-                new_conversation(principal)
-              end)
+        case :global.trans(
+               {{:gateway_session, {principal, session_id}}, self()},
+               fn ->
+                 {conv_id, new?} =
+                   Sessions.fetch_or_create(principal, session_id, fn ->
+                     new_conversation(principal)
+                   end)
 
-            if new? do
-              Logger.info(
-                "[Gateway] 🆕 Mapped new session '#{session_id}' to conversation ##{conv_id}"
-              )
-            else
-              Logger.info(
-                "[Gateway] 🔗 Mapped session '#{session_id}' to existing conversation ##{conv_id}"
-              )
-            end
+                 if new? do
+                   Logger.info(
+                     "[Gateway] 🆕 Mapped new session '#{session_id}' to conversation ##{conv_id}"
+                   )
+                 else
+                   Logger.info(
+                     "[Gateway] 🔗 Mapped session '#{session_id}' to existing conversation ##{conv_id}"
+                   )
+                 end
 
+                 {conv_id, new?}
+               end,
+               [node()],
+               @session_lock_retries_max
+             ) do
+          :aborted ->
+            raise "Gateway session lock timeout for session '#{session_id}'"
+
+          {conv_id, new?} ->
             {conv_id, new?}
-          end,
-          [node()],
-          :infinity
-        )
+        end
 
       header_conv_id != nil ->
         case Integer.parse(to_string(header_conv_id)) do

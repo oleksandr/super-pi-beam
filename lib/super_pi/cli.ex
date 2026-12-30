@@ -60,6 +60,8 @@ defmodule SuperPi.CLI do
     p: :print
   ]
 
+  @alias_strings Map.new(@aliases, fn {short, key} -> {Atom.to_string(short), key} end)
+
   @slash_commands [
     %{"name" => "/plan", "description" => "Switch to read-only architectural planning mode"},
     %{
@@ -150,7 +152,7 @@ defmodule SuperPi.CLI do
   end
 
   defp split_flags(["-" <> short = tok | rest], flags, pos) when byte_size(short) == 1 do
-    case @aliases[String.to_atom(short)] do
+    case Map.get(@alias_strings, short) do
       nil ->
         split_flags(rest, flags, [tok | pos])
 

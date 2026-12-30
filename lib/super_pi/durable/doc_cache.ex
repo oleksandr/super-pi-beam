@@ -11,6 +11,7 @@ defmodule SuperPi.Durable.DocCache do
   """
 
   use GenServer
+  require Logger
 
   @topic "super_pi:doc_cache"
 
@@ -44,5 +45,10 @@ defmodule SuperPi.Durable.DocCache do
     {:noreply, state}
   end
 
-  def handle_info(_other, state), do: {:noreply, state}
+  def handle_info({:doc_invalidate, _origin, _keys}, state), do: {:noreply, state}
+
+  def handle_info(other, state) do
+    Logger.debug("[DocCache] ignoring unexpected message: #{inspect(other)}")
+    {:noreply, state}
+  end
 end

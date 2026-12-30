@@ -16,6 +16,7 @@ defmodule SuperPi.Conversation.RegistryWatch do
   """
 
   use GenServer
+  require Logger
 
   @default_timeout_ms 5_000
 
@@ -101,7 +102,10 @@ defmodule SuperPi.Conversation.RegistryWatch do
   def handle_info({:unregister, _registry, key, pid}, state),
     do: {:noreply, wake(state, key, pid)}
 
-  def handle_info(_other, state), do: {:noreply, state}
+  def handle_info(other, state) do
+    Logger.debug("[RegistryWatch] ignoring unexpected message: #{inspect(other)}")
+    {:noreply, state}
+  end
 
   defp wake(%{waiters: waiters} = state, _key, _gone) when map_size(waiters) == 0, do: state
 

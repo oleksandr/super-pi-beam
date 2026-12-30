@@ -64,6 +64,7 @@ defmodule SuperPi.MCP.Manager do
   @routes :super_pi_mcp_routes
   @clients :super_pi_mcp_clients
   @catalog :super_pi_tool_catalog
+  @launch_lock_retries_max 50
 
   @doc """
   Starts every enabled stdio server that is not running yet and registers its tools.
@@ -258,17 +259,27 @@ defmodule SuperPi.MCP.Manager do
     case client_opts(name, spec) do
       {:ok, client_opts} ->
         # One launch per server at a time. A concurrent caller waits, then finds it running.
-        :global.trans(
-          {{:mcp_launch, scope, name}, self()},
-          fn ->
-            case lookup_client(scope, name) do
-              {:ok, _pid} -> %{server: name, status: :running, tools: count_tools(scope, name)}
-              :error -> launch(scope, name, client_opts, timeout)
-            end
-          end,
-          [node()],
-          :infinity
-        )
+        case :global.trans(
+               {{:mcp_launch, scope, name}, self()},
+               fn ->
+                 case lookup_client(scope, name) do
+                   {:ok, _pid} ->
+                     %{server: name, status: :running, tools: count_tools(scope, name)}
+
+                   :error ->
+                     launch(scope, name, client_opts, timeout)
+                 end
+               end,
+               [node()],
+               @launch_lock_retries_max
+             ) do
+          :aborted ->
+            Logger.warning("[MCP] server #{name} launch lock timed out")
+            %{server: name, status: {:error, :lock_timeout}, tools: 0}
+
+          result ->
+            result
+        end
 
       :error ->
         Logger.warning("[MCP] server #{name} has neither a `command` nor a `url`; skipped")
