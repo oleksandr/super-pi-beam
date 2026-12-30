@@ -581,10 +581,11 @@ defmodule SuperPi.Discovery do
       if MapSet.member?(seen, canon) do
         {acc, seen}
       else
-        {acc ++ [canon], MapSet.put(seen, canon)}
+        {[canon | acc], MapSet.put(seen, canon)}
       end
     end)
     |> elem(0)
+    |> Enum.reverse()
   end
 
   defp canonical_realpath(path), do: real_path(Path.expand(path), 0)

@@ -13,6 +13,7 @@ defmodule SuperPi.Durable.Doc do
   alias SuperPi.Durable.Schemas.{Conversation, Document, DocumentRevision}
 
   @ets_table :super_pi_doc_cache
+  @ets_entries_max 10_000
   @max_deltas_before_checkpoint 16
 
   @builtin_specs %{
@@ -176,7 +177,32 @@ defmodule SuperPi.Durable.Doc do
   # TTL bounds the damage of a read that races an invalidation.
 
   defp cache_put(key, value, seq, cached_at \\ nil) do
+    maybe_evict_cache(key)
     :ets.insert(@ets_table, {key, value, seq, cached_at || Clock.monotonic_ms()})
+  end
+
+  defp maybe_evict_cache(key) do
+    cap = SuperPi.Config.get(:doc_ets_entries_max, @ets_entries_max)
+
+    if is_integer(cap) and cap > 0 and not :ets.member(@ets_table, key) and
+         :ets.info(@ets_table, :size) >= cap do
+      evict_unpinned_batch(cap)
+    end
+  end
+
+  defp evict_unpinned_batch(cap) do
+    size = :ets.info(@ets_table, :size)
+    overflow = max(size - cap + 1, 1)
+    batch_size = max(overflow, div(cap, 10))
+    match_spec = [{{:"$1", :_, :_, :"$2"}, [{:is_integer, :"$2"}], [:"$1"]}]
+
+    case :ets.select(@ets_table, match_spec, batch_size) do
+      {keys, _continuation} ->
+        Enum.each(keys, &:ets.delete(@ets_table, &1))
+
+      :"$end_of_table" ->
+        :ok
+    end
   end
 
   defp cache_get(key) do

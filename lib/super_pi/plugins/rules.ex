@@ -86,7 +86,7 @@ defmodule SuperPi.Plugins.Rules do
   """
   def build_rules_section(rule_paths, token_budget \\ @default_rules_token_budget)
       when is_list(rule_paths) do
-    {blocks, _used_tokens} =
+    {blocks_rev, _used_tokens} =
       Enum.reduce(rule_paths, {[], 0}, fn path, {acc, used_tok} ->
         case File.read(path) do
           {:ok, raw} ->
@@ -95,12 +95,12 @@ defmodule SuperPi.Plugins.Rules do
 
             if used_tok + est_tokens <= token_budget do
               block = "<RULE[#{path}]>\n#{capped}\n</RULE[#{path}]>"
-              {acc ++ [block], used_tok + est_tokens}
+              {[block | acc], used_tok + est_tokens}
             else
               demoted =
                 "<RULE_POINTER[#{path}] (Demoted due to 20,000-token rules budget; read file on demand) />"
 
-              {acc ++ [demoted], used_tok}
+              {[demoted | acc], used_tok}
             end
 
           _ ->
@@ -108,6 +108,6 @@ defmodule SuperPi.Plugins.Rules do
         end
       end)
 
-    Enum.join(blocks, "\n")
+    blocks_rev |> Enum.reverse() |> Enum.join("\n")
   end
 end

@@ -159,14 +159,19 @@ defmodule SuperPi.Plugins.Web do
         do: existing,
         else: Enum.reject(existing, &(&1["name"] == "web_search"))
 
-    {:ok, Map.put(agent_cfg, "tools", Enum.reduce(specs, existing, &upsert(&2, &1)))}
+    tools =
+      specs
+      |> Enum.reduce(Enum.reverse(existing), &upsert_rev(&2, &1))
+      |> Enum.reverse()
+
+    {:ok, Map.put(agent_cfg, "tools", tools)}
   end
 
-  defp upsert(tools, %{"name" => name} = spec) do
-    if Enum.any?(tools, &(&1["name"] == name)) do
-      Enum.map(tools, &if(&1["name"] == name, do: spec, else: &1))
+  defp upsert_rev(tools_rev, %{"name" => name} = spec) do
+    if Enum.any?(tools_rev, &(&1["name"] == name)) do
+      Enum.map(tools_rev, &if(&1["name"] == name, do: spec, else: &1))
     else
-      tools ++ [spec]
+      [spec | tools_rev]
     end
   end
 

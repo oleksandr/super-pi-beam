@@ -236,18 +236,18 @@ defmodule SuperPi.Memory.Index do
     prefix =
       "- #{line(topic, 40)} (#{length(members)}, updated #{date(hd(members).updated_at)}): "
 
-    {entries, _} =
+    {entries_rev, _} =
       Enum.reduce_while(Enum.with_index(members), {[], byte_size(prefix)}, fn {m, i},
                                                                               {acc, size} ->
         entry = "#{line(m.title, 80)} [#{m.slug}]"
         rest = length(members) - i
 
         if size + byte_size(entry) + 2 > @max_group_line and acc != [],
-          do: {:halt, {acc ++ ["(+#{rest} more)"], size}},
-          else: {:cont, {acc ++ [entry], size + byte_size(entry) + 2}}
+          do: {:halt, {["(+#{rest} more)" | acc], size}},
+          else: {:cont, {[entry | acc], size + byte_size(entry) + 2}}
       end)
 
-    prefix <> Enum.join(entries, "; ")
+    prefix <> (entries_rev |> Enum.reverse() |> Enum.join("; "))
   end
 
   defp pointer_line(topic, members) do

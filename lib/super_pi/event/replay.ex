@@ -18,12 +18,15 @@ defmodule SuperPi.Event.Replay do
 
   use GenServer
 
+  require Logger
+
   alias SuperPi.Clock
   alias SuperPi.Config
 
   @events :super_pi_event_replay
   @heads :super_pi_event_replay_heads
   @sweep_ms 60_000
+  @conversations_max 10_000
 
   @doc false
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -36,12 +39,20 @@ defmodule SuperPi.Event.Replay do
   def record(nil, _wire), do: 0
 
   def record(conversation_id, wire) do
-    pos = :ets.update_counter(@heads, conversation_id, [{2, 1}], {conversation_id, 0, 0}) |> hd()
-    :ets.insert(@events, {{conversation_id, pos}, wire})
-    :ets.update_element(@heads, conversation_id, {3, Clock.monotonic_ms()})
-    size = Config.get(:event_replay_size, 256)
-    if pos > size, do: :ets.delete(@events, {conversation_id, pos - size})
-    pos
+    if :ets.member(@heads, conversation_id) or within_conversation_cap?() do
+      now = Clock.monotonic_ms()
+
+      pos =
+        :ets.update_counter(@heads, conversation_id, [{2, 1}], {conversation_id, 0, now}) |> hd()
+
+      :ets.insert(@events, {{conversation_id, pos}, wire})
+      :ets.update_element(@heads, conversation_id, {3, now})
+      size = Config.get(:event_replay_size, 256)
+      if pos > size, do: :ets.delete(@events, {conversation_id, pos - size})
+      pos
+    else
+      0
+    end
   rescue
     # The table does not exist before the application has started it.
     ArgumentError -> 0
@@ -91,15 +102,67 @@ defmodule SuperPi.Event.Replay do
   @impl GenServer
   def handle_info(:sweep, state) do
     cutoff = Clock.monotonic_ms() - Config.get(:event_replay_ttl_ms, 600_000)
-
-    for {conversation_id, _pos, last} <- :ets.tab2list(@heads), last < cutoff do
-      :ets.match_delete(@events, {{conversation_id, :_}, :_})
-      :ets.delete(@heads, conversation_id)
-    end
-
+    sweep_expired(cutoff)
     Clock.send_after(self(), :sweep, @sweep_ms)
     {:noreply, state}
   end
 
-  def handle_info(_other, state), do: {:noreply, state}
+  def handle_info(other, state) do
+    Logger.debug("SuperPi.Event.Replay received unexpected message: #{inspect(other)}")
+    {:noreply, state}
+  end
+
+  defp within_conversation_cap? do
+    cap = Config.get(:event_replay_conversations_max, @conversations_max)
+
+    cond do
+      cap <= 0 ->
+        false
+
+      :ets.info(@heads, :size) < cap ->
+        true
+
+      true ->
+        cutoff = Clock.monotonic_ms() - Config.get(:event_replay_ttl_ms, 600_000)
+        sweep_expired(cutoff)
+
+        if :ets.info(@heads, :size) < cap do
+          true
+        else
+          evict_oldest_conversation()
+          :ets.info(@heads, :size) < cap
+        end
+    end
+  end
+
+  defp sweep_expired(cutoff) do
+    match_spec = [{{:"$1", :_, :"$2"}, [{:<, :"$2", cutoff}], [:"$1"]}]
+
+    for conversation_id <- :ets.select(@heads, match_spec) do
+      :ets.match_delete(@events, {{conversation_id, :_}, :_})
+      :ets.delete(@heads, conversation_id)
+    end
+  end
+
+  defp evict_oldest_conversation do
+    oldest =
+      :ets.foldl(
+        fn
+          {conv_id, _pos, last}, nil -> {conv_id, last}
+          {conv_id, _pos, last}, {_best_id, best_last} when last < best_last -> {conv_id, last}
+          _, best -> best
+        end,
+        nil,
+        @heads
+      )
+
+    case oldest do
+      {conv_id, _last} ->
+        :ets.match_delete(@events, {{conv_id, :_}, :_})
+        :ets.delete(@heads, conv_id)
+
+      nil ->
+        :ok
+    end
+  end
 end

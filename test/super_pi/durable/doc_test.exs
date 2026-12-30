@@ -1,5 +1,5 @@
 defmodule SuperPi.Durable.DocTest do
-  use SuperPi.DataCase, async: true
+  use SuperPi.DataCase, async: false
 
   alias SuperPi.Durable.Doc
   alias SuperPi.Durable.Schemas.Document
@@ -71,6 +71,44 @@ defmodule SuperPi.Durable.DocTest do
       count = length(Repo.all(from(r in DocumentRevision, where: r.document_id == ^doc.id)))
 
       assert count <= 3, "latest doc accumulated #{count} revisions for 30 writes"
+    end
+  end
+
+  describe "ETS snapshot cache cap" do
+    test "respects :doc_ets_entries_max and still serves evicted entries via DB fallback" do
+      prev = Application.fetch_env(:super_pi, :doc_ets_entries_max)
+      cap = 5
+      Application.put_env(:super_pi, :doc_ets_entries_max, cap)
+
+      on_exit(fn ->
+        case prev do
+          {:ok, old} -> Application.put_env(:super_pi, :doc_ets_entries_max, old)
+          :error -> Application.delete_env(:super_pi, :doc_ets_entries_max)
+        end
+      end)
+
+      Doc.ensure_ets!()
+      :ets.delete_all_objects(:super_pi_doc_cache)
+
+      conv = Storage.create_conversation!()
+
+      # A pinned overlay must survive eviction of regular cache entries.
+      :ok = Doc.put_ets_overlay("conversation", conv.id, "x.pinned", %{"pinned" => true}, 1)
+
+      for i <- 1..12 do
+        Storage.commit(fn seq ->
+          Doc.put_doc("conversation", conv.id, "x.bounded", %{"i" => i}, seq, key: "k#{i}")
+        end)
+
+        assert :ets.info(:super_pi_doc_cache, :size) <= cap
+      end
+
+      assert Doc.snapshot("conversation", conv.id, "x.pinned") == %{"pinned" => true}
+
+      for i <- 1..12 do
+        assert Doc.snapshot("conversation", conv.id, "x.bounded", "k#{i}") == %{"i" => i}
+        assert :ets.info(:super_pi_doc_cache, :size) <= cap
+      end
     end
   end
 end

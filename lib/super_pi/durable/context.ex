@@ -231,7 +231,8 @@ defmodule SuperPi.Durable.Context do
   end
 
   defp apply_section_deltas(sections, deltas) do
-    Enum.reduce(deltas, sections, fn
+    deltas
+    |> Enum.reduce(Enum.reverse(sections), fn
       %{"id" => id, "content" => nil}, acc ->
         Enum.reject(acc, &(&1["id"] == id))
 
@@ -241,27 +242,31 @@ defmodule SuperPi.Durable.Context do
             if s["id"] == id, do: %{"id" => id, "content" => content}, else: s
           end)
         else
-          acc ++ [%{"id" => id, "content" => content}]
+          [%{"id" => id, "content" => content} | acc]
         end
     end)
+    |> Enum.reverse()
   end
 
   defp apply_tool_deltas(tools, added, removed) do
     removed_set = MapSet.new(removed)
 
-    kept =
+    kept_rev =
       tools
       |> Enum.reject(&MapSet.member?(removed_set, &1["name"]))
+      |> Enum.reverse()
 
-    Enum.reduce(added, kept, fn tool, acc ->
+    added
+    |> Enum.reduce(kept_rev, fn tool, acc ->
       name = tool["name"]
 
       if Enum.any?(acc, &(&1["name"] == name)) do
         Enum.map(acc, fn t -> if t["name"] == name, do: tool, else: t end)
       else
-        acc ++ [tool]
+        [tool | acc]
       end
     end)
+    |> Enum.reverse()
   end
 
   defp apply_head_cutoff(entries) do
