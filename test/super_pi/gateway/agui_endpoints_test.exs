@@ -410,8 +410,9 @@ defmodule SuperPi.Gateway.AGUIEndpointsTest do
     test "cancel ends a question that waits for an answer" do
       conv = conversation()
       register_responder(conv.id)
+      Phoenix.PubSub.subscribe(SuperPi.PubSub, Event.topic(conv.id))
       asker = Task.async(fn -> Broker.ask(conv.id, %{"kind" => "questionnaire"}, 30_000) end)
-      await_question(conv.id)
+      assert_receive {:conversation_event, _, %{"type" => "ui_request"}}, 5_000
 
       assert post("/agui/v1/sessions/#{conv.id}/input", %{"type" => "cancel"}).status == 200
       assert {:error, :cancelled} = Task.await(asker, 5_000)
@@ -499,11 +500,6 @@ defmodule SuperPi.Gateway.AGUIEndpointsTest do
 
       assert_receive :registered, 5_000
       on_exit(fn -> Process.exit(pid, :kill) end)
-    end
-
-    defp await_question(conv_id) do
-      Phoenix.PubSub.subscribe(SuperPi.PubSub, Event.topic(conv_id))
-      assert_receive {:conversation_event, _, %{"type" => "ui_request"}}, 5_000
     end
   end
 
