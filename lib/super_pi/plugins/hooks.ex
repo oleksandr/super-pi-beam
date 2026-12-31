@@ -331,10 +331,9 @@ defmodule SuperPi.Plugins.Hooks do
   defp output_to_string(nil), do: ""
 
   defp output_to_string(out) do
-    case Jason.encode(out) do
-      {:ok, json} -> json
-      _ -> inspect(out)
-    end
+    JSON.encode!(out)
+  rescue
+    _ -> inspect(out)
   end
 
   def matcher_matches?("*", _tool_name), do: true
@@ -366,11 +365,11 @@ defmodule SuperPi.Plugins.Hooks do
       timeout_sec =
         case Map.get(handler, "timeout", 30) do
           t when is_integer(t) and t > 0 ->
-            t
+            min(t, 300)
 
           t when is_binary(t) ->
             case Integer.parse(t) do
-              {n, _} when n > 0 -> n
+              {n, _} when n > 0 -> min(n, 300)
               _ -> 30
             end
 
@@ -378,7 +377,7 @@ defmodule SuperPi.Plugins.Hooks do
             30
         end
 
-      case Jason.encode(stdin_map) do
+      case encode_hook_stdin(stdin_map) do
         {:ok, json_in} ->
           expanded_cmd =
             cmd
@@ -394,6 +393,12 @@ defmodule SuperPi.Plugins.Hooks do
   end
 
   def run_hook_command(_handler, _stdin_map, _working_dir), do: {:ok, %{}}
+
+  defp encode_hook_stdin(stdin_map) do
+    {:ok, JSON.encode!(stdin_map)}
+  rescue
+    e -> {:error, e}
+  end
 
   defp quote_unquoted_tmp_paths(cmd) do
     tmp = System.tmp_dir!()

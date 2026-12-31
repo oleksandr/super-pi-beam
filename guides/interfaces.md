@@ -213,7 +213,7 @@ config :super_pi,
   mcp_call_timeout_ms: 60_000
 ```
 
-A client that starts an ACP session can hand over `mcpServers` (stdio and HTTP). `SuperPi.MCP.Manager.add_servers/1` starts them and adds their tools to the catalog.
+A client that starts an ACP session can hand over `mcpServers` (stdio and HTTP). `SuperPi.MCP.Manager.add_servers/2` starts them and adds their tools to the catalog.
 
 ### The Event Stream (`SuperPi.Event`)
 

@@ -931,8 +931,6 @@ defmodule SuperPi.AI.StreamNormalizer do
     apply_openai_tool_calls_delta(state, events, Map.get(delta, "tool_calls"))
   end
 
-  defp apply_openai_choice_delta(%__MODULE__{} = state, _other), do: {[], state}
-
   defp apply_openai_content_delta(%__MODULE__{} = state, text)
        when is_binary(text) and text != "" do
     block = Map.get(state.blocks, 0, %{"type" => "text", "text" => ""})

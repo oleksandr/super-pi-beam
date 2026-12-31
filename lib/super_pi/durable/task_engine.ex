@@ -785,7 +785,7 @@ defmodule SuperPi.Durable.TaskEngine do
   defp abort_subtree_bottom_up!(
          task_id,
          seq,
-         visited \\ MapSet.new(),
+         visited \\ %{},
          remaining \\ @subtree_depth_max
        ) do
     invariant!(
@@ -794,11 +794,11 @@ defmodule SuperPi.Durable.TaskEngine do
     )
 
     invariant!(
-      not MapSet.member?(visited, task_id),
+      not is_map_key(visited, task_id),
       "abort_subtree_bottom_up! detected cycle at task #{task_id}"
     )
 
-    visited = MapSet.put(visited, task_id)
+    visited = Map.put(visited, task_id, true)
     task = lock_task(task_id) || raise Ecto.NoResultsError, queryable: TaskSchema
     mark_abort_requested!(task)
 
@@ -862,7 +862,7 @@ defmodule SuperPi.Durable.TaskEngine do
   defp reconcile_parent_after_child_settled!(
          child,
          seq,
-         visited \\ MapSet.new(),
+         visited \\ %{},
          remaining \\ @subtree_depth_max
        )
 
@@ -886,7 +886,7 @@ defmodule SuperPi.Durable.TaskEngine do
     )
 
     invariant!(
-      not MapSet.member?(visited, child.id),
+      not is_map_key(visited, child.id),
       "reconcile_parent_after_child_settled! detected cycle at task #{child.id}"
     )
 
@@ -895,10 +895,10 @@ defmodule SuperPi.Durable.TaskEngine do
       "reconcile_parent_after_child_settled! called with non-terminal child #{child.status}"
     )
 
-    visited = MapSet.put(visited, child.id)
+    visited = Map.put(visited, child.id, true)
 
     invariant!(
-      not MapSet.member?(visited, parent_id),
+      not is_map_key(visited, parent_id),
       "reconcile_parent_after_child_settled! detected cycle at task #{parent_id}"
     )
 

@@ -58,12 +58,12 @@ defmodule SuperPi.CodeMode.Journal do
     fresh_value = executor_fun.(tool_name, args)
 
     {stored_result, returned_result} =
-      case Jason.encode(fresh_value) do
+      case encode_json_safe(fresh_value) do
         {:ok, json} ->
           decoded = JSON.decode!(json)
           {decoded, decoded}
 
-        {:error, _} ->
+        :error ->
           b64 = Base.encode64(:erlang.term_to_binary(fresh_value))
           {%{"__erl_term__" => b64}, fresh_value}
       end
@@ -85,10 +85,16 @@ defmodule SuperPi.CodeMode.Journal do
   defp normalize_args(nil), do: nil
 
   defp normalize_args(args) do
-    case Jason.encode(args) do
+    case encode_json_safe(args) do
       {:ok, json} -> JSON.decode!(json)
-      _ -> args
+      :error -> args
     end
+  end
+
+  defp encode_json_safe(term) do
+    {:ok, JSON.encode!(term)}
+  rescue
+    _ -> :error
   end
 
   defp deserialize_term(%{"__erl_term__" => b64}) when is_binary(b64) do

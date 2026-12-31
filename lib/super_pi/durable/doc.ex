@@ -369,14 +369,14 @@ defmodule SuperPi.Durable.Doc do
   # entry (but before the fork was created) are not part of the fork's history,
   # so the lookup seq is clamped to the fork entry's seq.
   defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq) do
-    resolve_ancestor_conversation_at_seq(conversation_id, at_seq, @ancestry_depth_max, MapSet.new())
+    resolve_ancestor_conversation_at_seq(conversation_id, at_seq, @ancestry_depth_max, %{})
   end
 
   defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq, 0, _visited),
     do: {conversation_id, at_seq}
 
   defp resolve_ancestor_conversation_at_seq(conversation_id, at_seq, depth_remaining, visited) do
-    if MapSet.member?(visited, conversation_id) do
+    if is_map_key(visited, conversation_id) do
       {conversation_id, at_seq}
     else
       case Repo.get(Conversation, conversation_id) do
@@ -389,7 +389,7 @@ defmodule SuperPi.Durable.Doc do
             parent_id,
             min(at_seq, fork_entry_seq(conv, at_seq)),
             depth_remaining - 1,
-            MapSet.put(visited, conversation_id)
+            Map.put(visited, conversation_id, true)
           )
 
         _ ->

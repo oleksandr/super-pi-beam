@@ -107,4 +107,4 @@ Full guides are available in `guides/` and published on [HexDocs](https://hexdoc
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT.

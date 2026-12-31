@@ -196,7 +196,7 @@ defmodule SuperPi.Durable.Context do
          conv_id,
          cutoff_entry_id,
          acc,
-         visited \\ MapSet.new(),
+         visited \\ %{},
          remaining \\ @ancestry_depth_max
        )
 
@@ -210,11 +210,11 @@ defmodule SuperPi.Durable.Context do
   end
 
   defp build_ancestry_chain(conv_id, cutoff_entry_id, acc, visited, remaining) do
-    if MapSet.member?(visited, conv_id) do
+    if is_map_key(visited, conv_id) do
       Logger.warning("build_ancestry_chain detected cycle at conversation #{inspect(conv_id)}")
       acc
     else
-      visited = MapSet.put(visited, conv_id)
+      visited = Map.put(visited, conv_id, true)
 
       case Repo.get(Conversation, conv_id) do
         nil ->

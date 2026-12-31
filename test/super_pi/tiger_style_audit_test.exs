@@ -118,4 +118,56 @@ defmodule SuperPi.TigerStyleAuditTest do
     assert violations == [],
            "Implicit-timeout OTP call/2 found:\n" <> Enum.join(violations, "\n")
   end
+
+  @long_fn_allowlist MapSet.new(["lib/super_pi/extension.ex"])
+
+  test "zero production function clauses exceed the 70-line TigerStyle hard limit" do
+    def_re = ~r/^(\s*)(defp?)\s+([a-zA-Z0-9_?!]+)/
+
+    violations =
+      @prod_files
+      |> Enum.reject(&MapSet.member?(@long_fn_allowlist, &1))
+      |> Enum.flat_map(fn path ->
+        lines = path |> File.read!() |> String.split("\n")
+        find_long_functions(lines, path, def_re, 0, [])
+      end)
+
+    assert violations == [],
+           "Functions exceeding 70 lines found:\n" <> Enum.join(violations, "\n")
+  end
+
+  defp find_long_functions(lines, _path, _def_re, idx, acc) when idx >= length(lines),
+    do: Enum.reverse(acc)
+
+  defp find_long_functions(lines, path, def_re, idx, acc) do
+    line = Enum.at(lines, idx)
+
+    case Regex.run(def_re, line) do
+      [_, indent, kind, name] ->
+        if String.contains?(line, ", do:") do
+          find_long_functions(lines, path, def_re, idx + 1, acc)
+        else
+          end_re = Regex.compile!("^\\s{#{String.length(indent)}}end\\b")
+
+          case Enum.find_index(Enum.drop(lines, idx + 1), &Regex.match?(end_re, &1)) do
+            nil ->
+              find_long_functions(lines, path, def_re, idx + 1, acc)
+
+            rel_end ->
+              end_idx = idx + 1 + rel_end
+              len = end_idx - idx + 1
+
+              acc =
+                if len > 70,
+                  do: ["#{path}:#{idx + 1}-#{end_idx + 1}: #{kind} #{name} (#{len} lines)" | acc],
+                  else: acc
+
+              find_long_functions(lines, path, def_re, end_idx + 1, acc)
+          end
+        end
+
+      _ ->
+        find_long_functions(lines, path, def_re, idx + 1, acc)
+    end
+  end
 end
