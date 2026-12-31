@@ -59,6 +59,8 @@ defmodule SuperPi.Plugins.Permissions do
 
   use SuperPi.Extension
 
+  require Logger
+
   @impl true
   def lifecycle_effects, do: []
 
@@ -274,26 +276,36 @@ defmodule SuperPi.Plugins.Permissions do
   # answering a prompt is the only way it gets there, and only for this conversation.
   defp remember(conversation_id, tool_name, args, kind) do
     agent = Doc.snapshot("conversation", conversation_id, "pi.agent") || %{}
-    {:ok, policy} = SuperPi.PluginTools.policy(tool_name, args, agent)
-    args = if policy[:command], do: Map.put(args, "command", policy.command), else: args
-    override = Map.get(agent, "settingsOverride") || %{}
-    perms = Map.get(override, "permissions") || %{}
 
-    {key, entry} =
-      case {kind, tool_name in @command_tools or is_binary(policy[:command])} do
-        {:allow, true} -> {"allow", "command(#{String.trim(command_string(args))})"}
-        {:deny, true} -> {"deny", "command(#{String.trim(command_string(args))})"}
-        {:allow, false} -> {"allowTools", tool_name}
-        {:deny, false} -> {"denyTools", tool_name}
-      end
+    case SuperPi.PluginTools.policy(tool_name, args, agent) do
+      {:ok, policy} ->
+        args = if policy[:command], do: Map.put(args, "command", policy.command), else: args
+        override = Map.get(agent, "settingsOverride") || %{}
+        perms = Map.get(override, "permissions") || %{}
 
-    perms = Map.update(perms, key, [entry], &Enum.uniq(List.wrap(&1) ++ [entry]))
+        {key, entry} =
+          case {kind, tool_name in @command_tools or is_binary(policy[:command])} do
+            {:allow, true} -> {"allow", "command(#{String.trim(command_string(args))})"}
+            {:deny, true} -> {"deny", "command(#{String.trim(command_string(args))})"}
+            {:allow, false} -> {"allowTools", tool_name}
+            {:deny, false} -> {"denyTools", tool_name}
+          end
 
-    SuperPi.Durable.Storage.configure_agent!(conversation_id, %{
-      "settingsOverride" => Map.put(override, "permissions", perms)
-    })
+        perms = Map.update(perms, key, [entry], &Enum.uniq(List.wrap(&1) ++ [entry]))
 
-    :ok
+        SuperPi.Durable.Storage.configure_agent!(conversation_id, %{
+          "settingsOverride" => Map.put(override, "permissions", perms)
+        })
+
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "[Permissions] Skipping remembered #{kind} rule for #{tool_name}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
   end
 
   @doc """

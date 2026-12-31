@@ -275,6 +275,7 @@ defmodule SuperPi.Durable.Invariants do
         t.status in ^terminal_statuses() and not is_nil(t.lease) and
           (is_nil(t.lease_expires_ms) or t.lease_expires_ms > ^now_ms),
       order_by: t.id,
+      limit: @row_limit,
       select: {t.id, t.conversation_id, t.status, t.lease_expires_ms}
     )
     |> Repo.all()

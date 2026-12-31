@@ -66,13 +66,6 @@ defmodule SuperPi.Plugins.Web do
   alias SuperPi.Env.SandboxRunner
   alias SuperPi.Web.{Extract, Fetch, Search}
 
-  def id, do: "web"
-  def name, do: "Web Fetch and Search"
-
-  def description,
-    do:
-      "web_fetch with a request-forgery policy and a decoded-byte cap, and web_search when a provider is configured"
-
   @default_max_chars 20_000
   @hard_max_chars 100_000
   @auto_artifact_chars 200_000
@@ -134,6 +127,13 @@ defmodule SuperPi.Plugins.Web do
       "additionalProperties" => false
     }
   }
+
+  def id, do: "web"
+  def name, do: "Web Fetch and Search"
+
+  def description,
+    do:
+      "web_fetch with a request-forgery policy and a decoded-byte cap, and web_search when a provider is configured"
 
   @doc "The tool specs this plugin offers for the given plugin options. `web_search` only with a usable provider."
   @spec tool_specs(keyword()) :: [map()]

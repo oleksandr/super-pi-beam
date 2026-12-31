@@ -13,6 +13,8 @@ defmodule SuperPi.Plugins.TranscriptLogger do
 
   use SuperPi.Extension
 
+  require Logger
+
   @impl true
   def lifecycle_effects, do: [:audit]
 
@@ -34,7 +36,12 @@ defmodule SuperPi.Plugins.TranscriptLogger do
       try do
         sync_transcript!(ctx.conversation_id)
       rescue
-        _ -> :ok
+        e ->
+          Logger.warning(
+            "[TranscriptLogger] Failed to sync transcript for conversation #{ctx.conversation_id}: #{Exception.message(e)}"
+          )
+
+          :ok
       end
     end
 

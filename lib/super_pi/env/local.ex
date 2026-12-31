@@ -15,6 +15,7 @@ defmodule SuperPi.Env.Local do
   @default_env_id "local"
   @file_bytes_max 10 * 1024 * 1024
   @scan_file_bytes_max 2 * 1024 * 1024
+  @walk_depth_max 64
 
   @impl true
   def id, do: @default_env_id
@@ -123,12 +124,18 @@ defmodule SuperPi.Env.Local do
           _ -> MapSet.new()
         end
 
-      files =
-        walk_dir(expanded_root, expanded_root, ignored_names, gitignore_rules, visited_inodes, [])
-        |> Enum.sort()
-        |> Enum.take(max_results)
+      {files, _remaining} =
+        walk_dir(
+          expanded_root,
+          expanded_root,
+          ignored_names,
+          gitignore_rules,
+          visited_inodes,
+          {[], max(max_results, 0)},
+          @walk_depth_max
+        )
 
-      {:ok, files}
+      {:ok, files |> Enum.sort() |> Enum.take(max_results)}
     end)
     |> unwrap_sandbox()
   end
@@ -286,7 +293,25 @@ defmodule SuperPi.Env.Local do
     Regex.compile(re_str)
   end
 
-  defp walk_dir(current_dir, root_dir, ignored_names, rules, visited_inodes, acc) do
+  defp walk_dir(_current_dir, _root_dir, _ignored_names, _rules, _visited_inodes, acc, depth)
+       when depth <= 0 do
+    acc
+  end
+
+  defp walk_dir(
+         _current_dir,
+         _root_dir,
+         _ignored_names,
+         _rules,
+         _visited_inodes,
+         {_files, remaining} = acc,
+         _depth
+       )
+       when remaining <= 0 do
+    acc
+  end
+
+  defp walk_dir(current_dir, root_dir, ignored_names, rules, visited_inodes, acc, depth) do
     current_rules =
       if current_dir != root_dir do
         rules ++ load_gitignore_rules(current_dir, root_dir)
@@ -296,43 +321,76 @@ defmodule SuperPi.Env.Local do
 
     case File.ls(current_dir) do
       {:ok, entries} ->
-        Enum.reduce(entries, acc, fn entry, inner_acc ->
-          if MapSet.member?(ignored_names, entry) do
-            inner_acc
+        entries
+        |> Enum.sort()
+        |> Enum.reduce_while(acc, fn entry, {_files, remaining} = inner_acc ->
+          if remaining <= 0 do
+            {:halt, inner_acc}
           else
-            full = Path.join(current_dir, entry)
-            rel = Path.relative_to(full, root_dir)
+            next_acc =
+              walk_entry(
+                current_dir,
+                root_dir,
+                entry,
+                ignored_names,
+                current_rules,
+                visited_inodes,
+                inner_acc,
+                depth
+              )
 
-            if ignored_by_gitignore?(rel, current_rules) do
-              inner_acc
-            else
-              case File.stat(full) do
-                {:ok, %{type: :directory, major_device: dev, inode: ino}} ->
-                  if MapSet.member?(visited_inodes, {dev, ino}) do
-                    inner_acc
-                  else
-                    walk_dir(
-                      full,
-                      root_dir,
-                      ignored_names,
-                      current_rules,
-                      MapSet.put(visited_inodes, {dev, ino}),
-                      inner_acc
-                    )
-                  end
-
-                {:ok, %{type: :regular}} ->
-                  [rel | inner_acc]
-
-                _ ->
-                  inner_acc
-              end
-            end
+            if elem(next_acc, 1) <= 0, do: {:halt, next_acc}, else: {:cont, next_acc}
           end
         end)
 
       _ ->
         acc
+    end
+  end
+
+  defp walk_entry(
+         current_dir,
+         root_dir,
+         entry,
+         ignored_names,
+         current_rules,
+         visited_inodes,
+         {files, remaining} = acc,
+         depth
+       ) do
+    full = Path.join(current_dir, entry)
+    rel = Path.relative_to(full, root_dir)
+
+    cond do
+      MapSet.member?(ignored_names, entry) ->
+        acc
+
+      ignored_by_gitignore?(rel, current_rules) ->
+        acc
+
+      true ->
+        case File.stat(full) do
+          {:ok, %{type: :directory, major_device: dev, inode: ino}} ->
+            if MapSet.member?(visited_inodes, {dev, ino}) do
+              acc
+            else
+              walk_dir(
+                full,
+                root_dir,
+                ignored_names,
+                current_rules,
+                MapSet.put(visited_inodes, {dev, ino}),
+                acc,
+                depth - 1
+              )
+            end
+
+          {:ok, %{type: :regular}} ->
+            {[rel | files], remaining - 1}
+
+          _ ->
+            acc
+        end
     end
   end
 

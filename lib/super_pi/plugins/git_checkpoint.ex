@@ -51,6 +51,8 @@ defmodule SuperPi.Plugins.GitCheckpoint do
         :ok
     end
   rescue
-    _ -> :ok
+    e ->
+      Logger.warning("[GitCheckpoint] Failed to create git checkpoint: #{Exception.message(e)}")
+      :ok
   end
 end

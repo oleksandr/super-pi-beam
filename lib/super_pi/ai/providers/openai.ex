@@ -363,7 +363,7 @@ defmodule SuperPi.AI.Providers.OpenAI do
       %{"type" => "text", "text" => text} when is_binary(text) and text != "" ->
         [{:text, text}]
 
-      %{"type" => "image", "source" => source} ->
+      %{"type" => "image", "source" => source} when is_map(source) ->
         [{:image, "data:#{source["media_type"] || "image/png"};base64,#{source["data"] || ""}"}]
 
       _ ->

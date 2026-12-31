@@ -23,6 +23,8 @@ defmodule SuperPi.AI.StreamNormalizer do
 
   @buffer_bytes_max 4 * 1024 * 1024
   @stream_bytes_max 32 * 1024 * 1024
+  @partial_json_bytes_max 8_192
+  @json_nesting_depth_max 64
 
   @enforce_keys [:provider, :model]
   defstruct provider: :anthropic,
@@ -163,6 +165,9 @@ defmodule SuperPi.AI.StreamNormalizer do
   @spec parse_partial_json(String.t()) :: map()
   def parse_partial_json(""), do: %{}
 
+  def parse_partial_json(raw) when is_binary(raw) and byte_size(raw) > @partial_json_bytes_max,
+    do: %{}
+
   def parse_partial_json(raw) when is_binary(raw) do
     trimmed = String.trim(raw)
 
@@ -258,7 +263,15 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp do_extract_lines(binary, pos, line_start, lines_acc, last_was_cr?) do
     case :binary.match(binary, ["\r", "\n"], [{:scope, {pos, byte_size(binary) - pos}}]) do
       :nomatch ->
-        remaining = binary_part(binary, line_start, byte_size(binary) - line_start)
+        rem_size = byte_size(binary) - line_start
+
+        remaining =
+          cond do
+            rem_size == 0 -> ""
+            line_start > 0 -> :binary.copy(binary_part(binary, line_start, rem_size))
+            true -> binary
+          end
+
         {Enum.reverse(lines_acc), remaining, last_was_cr?}
 
       {match_pos, 1} ->
@@ -362,19 +375,24 @@ defmodule SuperPi.AI.StreamNormalizer do
   # --- Anthropic Provider Normalization ---
 
   defp normalize_anthropic_event("message_start", event, %__MODULE__{} = state, start_events) do
-    usage = event |> Map.get("message", %{}) |> Map.get("usage", %{})
-    {start_events, %__MODULE__{state | usage: merge_usage(state.usage, usage)}}
+    usage = event |> map_field("message") |> Map.get("usage")
+    {start_events, merge_optional_usage(state, usage)}
   end
 
   defp normalize_anthropic_event(
          "content_block_start",
-         event,
+         %{"content_block" => cb} = event,
          %__MODULE__{} = state,
          start_events
-       ) do
-    idx = Map.get(event, "index", 0)
-    block_state = init_block_from_anthropic(Map.get(event, "content_block", %{}))
+       )
+       when is_map(cb) do
+    idx = int_field(event, "index", 0)
+    block_state = init_block_from_anthropic(cb)
     {start_events, %__MODULE__{state | blocks: Map.put(state.blocks, idx, block_state)}}
+  end
+
+  defp normalize_anthropic_event("content_block_start", _event, state, start_events) do
+    {start_events, state}
   end
 
   defp normalize_anthropic_event(
@@ -383,16 +401,19 @@ defmodule SuperPi.AI.StreamNormalizer do
          %__MODULE__{} = state,
          start_events
        ) do
-    idx = Map.get(event, "index", 0)
-    apply_anthropic_delta(state, start_events, idx, Map.get(event, "delta", %{}))
+    idx = int_field(event, "index", 0)
+    apply_anthropic_delta(state, start_events, idx, map_field(event, "delta"))
   end
 
   defp normalize_anthropic_event("message_delta", event, %__MODULE__{} = state, start_events) do
-    stop_reason = get_in(event, ["delta", "stop_reason"]) || state.stop_reason
-    usage = Map.get(event, "usage", %{})
+    stop_reason =
+      case Map.get(event, "delta") do
+        %{"stop_reason" => sr} when is_binary(sr) -> sr
+        _ -> state.stop_reason
+      end
 
-    {start_events,
-     %__MODULE__{state | stop_reason: stop_reason, usage: merge_usage(state.usage, usage)}}
+    state = merge_optional_usage(state, Map.get(event, "usage"))
+    {start_events, %__MODULE__{state | stop_reason: stop_reason}}
   end
 
   defp normalize_anthropic_event("message_stop", _event, state, start_events) do
@@ -429,13 +450,16 @@ defmodule SuperPi.AI.StreamNormalizer do
     dispatch_openai_response_event(Map.get(event, "type"), event, state, start_events)
   end
 
-  defp handle_openai_choices(choices, state, start_events) do
-    choice = List.first(choices) || %{}
-    delta = Map.get(choice, "delta") || %{}
+  defp handle_openai_choices([choice | _], state, start_events) when is_map(choice) do
+    delta = map_field(choice, "delta")
     finish = Map.get(choice, "finish_reason")
     {delta_events, %__MODULE__{} = st} = apply_openai_choice_delta(state, delta)
-    st = if finish, do: %__MODULE__{st | stop_reason: finish}, else: st
+    st = if is_binary(finish), do: %__MODULE__{st | stop_reason: finish}, else: st
     {start_events ++ delta_events, st}
+  end
+
+  defp handle_openai_choices(_choices, state, start_events) do
+    {start_events, state}
   end
 
   defp dispatch_openai_response_event("response.incomplete", event, state, start_events) do
@@ -447,7 +471,7 @@ defmodule SuperPi.AI.StreamNormalizer do
   end
 
   defp dispatch_openai_response_event("response.completed", event, state, start_events) do
-    st = merge_optional_usage(state, get_in(event, ["response", "usage"]))
+    st = merge_optional_usage(state, event |> map_field("response") |> Map.get("usage"))
     {done_events, final_st} = finalize_stream(st)
     {start_events ++ done_events, final_st}
   end
@@ -478,8 +502,10 @@ defmodule SuperPi.AI.StreamNormalizer do
   end
 
   defp handle_openai_response_incomplete(event, %__MODULE__{} = state, start_events) do
-    if get_in(event, ["response", "incomplete_details", "reason"]) == "max_output_tokens" do
-      %__MODULE__{} = st = merge_optional_usage(state, get_in(event, ["response", "usage"]))
+    resp = map_field(event, "response")
+
+    if resp |> map_field("incomplete_details") |> Map.get("reason") == "max_output_tokens" do
+      %__MODULE__{} = st = merge_optional_usage(state, Map.get(resp, "usage"))
       {done_events, final_st} = finalize_stream(%__MODULE__{st | stop_reason: "length"})
       {start_events ++ done_events, final_st}
     else
@@ -488,34 +514,33 @@ defmodule SuperPi.AI.StreamNormalizer do
   end
 
   defp handle_openai_response_error(event, state, start_events) do
-    reason =
-      get_in(event, ["response", "error"]) ||
-        get_in(event, ["response", "incomplete_details"]) || event
+    resp = map_field(event, "response")
+    reason = Map.get(resp, "error") || Map.get(resp, "incomplete_details") || event
 
     {start_events ++ [error_event(reason)], state}
   end
 
   defp handle_openai_output_text_delta(event, %__MODULE__{} = state, start_events) do
-    idx = Map.get(event, "output_index", 0)
-    key = {idx, Map.get(event, "content_index", 0)}
-    text = Map.get(event, "delta") || ""
+    idx = int_field(event, "output_index", 0)
+    key = {idx, int_field(event, "content_index", 0)}
+    text = binary_field(event, "delta", "")
     block = Map.get(state.blocks, key, %{"type" => "text", "text" => ""})
-    updated = Map.put(block, "text", (block["text"] || "") <> text)
+    updated = Map.put(block, "text", binary_field(block, "text", "") <> text)
     st = %__MODULE__{state | blocks: Map.put(state.blocks, key, updated)}
     {start_events ++ [{:text_delta, %{index: idx, delta: text}}], st}
   end
 
   defp handle_openai_output_item_added(event, %__MODULE__{} = state, start_events) do
-    item = Map.get(event, "item", %{})
-    output_idx = Map.get(event, "output_index", 0)
+    item = map_field(event, "item")
+    output_idx = int_field(event, "output_index", 0)
     key = {output_idx, 0}
 
     case Map.get(item, "type") do
       "function_call" ->
         block = %{
           "type" => "tool_call",
-          "id" => Map.get(item, "call_id") || "call_#{output_idx}",
-          "name" => Map.get(item, "name", ""),
+          "id" => binary_field(item, "call_id", "call_#{output_idx}"),
+          "name" => binary_field(item, "name", ""),
           "raw_json" => "",
           "arguments" => %{}
         }
@@ -528,8 +553,8 @@ defmodule SuperPi.AI.StreamNormalizer do
   end
 
   defp handle_openai_output_item_done(event, state, start_events) do
-    item = Map.get(event, "item", %{})
-    output_idx = Map.get(event, "output_index", 0)
+    item = map_field(event, "item")
+    output_idx = int_field(event, "output_index", 0)
     key = {output_idx, 0}
 
     case Map.get(item, "type") do
@@ -552,12 +577,12 @@ defmodule SuperPi.AI.StreamNormalizer do
          start_events
        ) do
     existing = Map.get(state.blocks, key, %{})
-    raw = item["arguments"] || existing["raw_json"] || ""
+    raw = binary_field(item, "arguments", binary_field(existing, "raw_json", ""))
 
     block = %{
       "type" => "tool_call",
-      "id" => item["call_id"] || existing["id"] || "call_#{output_idx}",
-      "name" => item["name"] || existing["name"] || "",
+      "id" => binary_field(item, "call_id", binary_field(existing, "id", "call_#{output_idx}")),
+      "name" => binary_field(item, "name", binary_field(existing, "name", "")),
       "raw_json" => raw,
       "arguments" => parse_partial_json(raw)
     }
@@ -577,9 +602,8 @@ defmodule SuperPi.AI.StreamNormalizer do
     end
   end
 
-  defp extract_output_item_text(item) do
-    item
-    |> Map.get("content", [])
+  defp extract_output_item_text(%{"content" => content}) when is_list(content) do
+    content
     |> Enum.flat_map(fn
       %{"type" => "output_text", "text" => value} when is_binary(value) -> [value]
       _ -> []
@@ -587,10 +611,12 @@ defmodule SuperPi.AI.StreamNormalizer do
     |> Enum.join("")
   end
 
+  defp extract_output_item_text(_item), do: ""
+
   defp handle_openai_function_args_delta(event, %__MODULE__{} = state, start_events) do
-    output_idx = Map.get(event, "output_index", 0)
+    output_idx = int_field(event, "output_index", 0)
     key = {output_idx, 0}
-    delta = Map.get(event, "delta") || ""
+    delta = binary_field(event, "delta", "")
 
     block =
       Map.get(state.blocks, key, %{
@@ -601,7 +627,7 @@ defmodule SuperPi.AI.StreamNormalizer do
         "arguments" => %{}
       })
 
-    new_raw = (block["raw_json"] || "") <> delta
+    new_raw = binary_field(block, "raw_json", "") <> delta
     partial = parse_partial_json(new_raw)
     updated = Map.merge(block, %{"raw_json" => new_raw, "arguments" => partial})
 
@@ -636,15 +662,21 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp dispatch_google_event(event, state, start_events) do
     state = merge_optional_usage(state, Map.get(event, "usageMetadata"))
 
-    case List.first(Map.get(event, "candidates", [])) do
-      nil -> {start_events, state}
-      cand -> normalize_google_candidate(cand, state, start_events)
+    case Map.get(event, "candidates") do
+      [cand | _] when is_map(cand) -> normalize_google_candidate(cand, state, start_events)
+      _ -> {start_events, state}
     end
   end
 
   defp normalize_google_candidate(cand, state, start_events) do
-    parts = get_in(cand, ["content", "parts"]) || []
-    {part_events, %__MODULE__{} = st} = Enum.reduce(parts, {[], state}, &apply_google_part/2)
+    parts =
+      case cand |> map_field("content") |> Map.get("parts") do
+        list when is_list(list) -> list
+        _ -> []
+      end
+
+    {part_events_rev, %__MODULE__{} = st} = Enum.reduce(parts, {[], state}, &apply_google_part/2)
+    part_events = Enum.reverse(part_events_rev)
     maybe_finalize_google_candidate(Map.get(cand, "finishReason"), start_events, part_events, st)
   end
 
@@ -677,8 +709,8 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_google_part(_other, acc), do: acc
 
   defp apply_google_thinking_part(part, ev_acc, %__MODULE__{} = s_acc) do
-    text = Map.get(part, "text", "")
-    sig = Map.get(part, "thoughtSignature")
+    text = binary_field(part, "text", "")
+    sig = binary_field(part, "thoughtSignature", nil)
 
     if active_block_type?(s_acc, "thinking") do
       idx = s_acc.active_block_idx
@@ -686,47 +718,47 @@ defmodule SuperPi.AI.StreamNormalizer do
 
       updated = %{
         block
-        | "thinking" => (block["thinking"] || "") <> text,
+        | "thinking" => binary_field(block, "thinking", "") <> text,
           "signature" => sig || block["signature"]
       }
 
       s_next = %__MODULE__{s_acc | blocks: Map.put(s_acc.blocks, idx, updated)}
 
-      {ev_acc ++ [{:thinking_delta, %{index: idx, delta: text, signature: updated["signature"]}}],
+      {[{:thinking_delta, %{index: idx, delta: text, signature: updated["signature"]}} | ev_acc],
        s_next}
     else
       block = %{"type" => "thinking", "thinking" => text, "signature" => sig}
       {idx, s_next} = append_google_block(s_acc, block)
-      {ev_acc ++ [{:thinking_delta, %{index: idx, delta: text, signature: sig}}], s_next}
+      {[{:thinking_delta, %{index: idx, delta: text, signature: sig}} | ev_acc], s_next}
     end
   end
 
   defp apply_google_text_part(part, text, ev_acc, %__MODULE__{} = s_acc) do
-    sig = Map.get(part, "thoughtSignature")
+    sig = binary_field(part, "thoughtSignature", nil)
 
     if active_block_type?(s_acc, "text") do
       idx = s_acc.active_block_idx
       block = s_acc.blocks[idx]
 
       updated =
-        %{block | "text" => (block["text"] || "") <> text}
+        %{block | "text" => binary_field(block, "text", "") <> text}
         |> maybe_put_thought_signature(sig)
 
       s_next = %__MODULE__{s_acc | blocks: Map.put(s_acc.blocks, idx, updated)}
-      {ev_acc ++ [{:text_delta, %{index: idx, delta: text}}], s_next}
+      {[{:text_delta, %{index: idx, delta: text}} | ev_acc], s_next}
     else
       block = maybe_put_thought_signature(%{"type" => "text", "text" => text}, sig)
       {idx, s_next} = append_google_block(s_acc, block)
-      {ev_acc ++ [{:text_delta, %{index: idx, delta: text}}], s_next}
+      {[{:text_delta, %{index: idx, delta: text}} | ev_acc], s_next}
     end
   end
 
   defp apply_google_function_call_part(part, fc, ev_acc, %__MODULE__{} = s_acc) do
-    name = Map.get(fc, "name", "tool")
+    name = binary_field(fc, "name", "tool")
     tool_count = Enum.count(s_acc.blocks, fn {_k, b} -> b["type"] == "tool_call" end) + 1
-    id = Map.get(fc, "id") || "fc_#{tool_count}"
-    args = Map.get(fc, "args", %{})
-    sig = Map.get(part, "thoughtSignature") || Map.get(fc, "thoughtSignature")
+    id = binary_field(fc, "id", "fc_#{tool_count}")
+    args = map_field(fc, "args")
+    sig = binary_field(part, "thoughtSignature", binary_field(fc, "thoughtSignature", nil))
     raw_json = JSON.encode!(args)
 
     block =
@@ -745,7 +777,7 @@ defmodule SuperPi.AI.StreamNormalizer do
       {:toolcall_delta,
        %{index: idx, id: id, name: name, raw_json_delta: raw_json, partial_args: args}}
 
-    {ev_acc ++ [ev], s_next}
+    {[ev | ev_acc], s_next}
   end
 
   defp active_block_type?(%__MODULE__{active_block_idx: nil}, _type), do: false
@@ -791,7 +823,8 @@ defmodule SuperPi.AI.StreamNormalizer do
     %{"type" => "thinking", "thinking" => "", "signature" => nil}
   end
 
-  defp init_block_from_anthropic(%{"type" => "tool_use", "id" => id, "name" => name}) do
+  defp init_block_from_anthropic(%{"type" => "tool_use", "id" => id, "name" => name})
+       when is_binary(id) and is_binary(name) do
     %{"type" => "tool_call", "id" => id, "name" => name, "raw_json" => "", "arguments" => %{}}
   end
 
@@ -810,9 +843,10 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_anthropic_delta(%__MODULE__{} = state, start_events, idx, %{
          "type" => "text_delta",
          "text" => chunk
-       }) do
+       })
+       when is_binary(chunk) do
     block = Map.get(state.blocks, idx, %{"type" => "text", "text" => ""})
-    updated = Map.put(block, "text", block["text"] <> chunk)
+    updated = Map.put(block, "text", binary_field(block, "text", "") <> chunk)
     next_state = %__MODULE__{state | blocks: Map.put(state.blocks, idx, updated)}
     {start_events ++ [{:text_delta, %{index: idx, delta: chunk}}], next_state}
   end
@@ -820,11 +854,12 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_anthropic_delta(%__MODULE__{} = state, start_events, idx, %{
          "type" => "thinking_delta",
          "thinking" => chunk
-       }) do
+       })
+       when is_binary(chunk) do
     block =
       Map.get(state.blocks, idx, %{"type" => "thinking", "thinking" => "", "signature" => nil})
 
-    updated = Map.put(block, "thinking", block["thinking"] <> chunk)
+    updated = Map.put(block, "thinking", binary_field(block, "thinking", "") <> chunk)
     next_state = %__MODULE__{state | blocks: Map.put(state.blocks, idx, updated)}
 
     {start_events ++
@@ -835,11 +870,12 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_anthropic_delta(%__MODULE__{} = state, start_events, idx, %{
          "type" => "signature_delta",
          "signature" => sig_chunk
-       }) do
+       })
+       when is_binary(sig_chunk) do
     block =
       Map.get(state.blocks, idx, %{"type" => "thinking", "thinking" => "", "signature" => ""})
 
-    prev_sig = block["signature"] || ""
+    prev_sig = binary_field(block, "signature", "")
     updated = Map.put(block, "signature", prev_sig <> sig_chunk)
     next_state = %__MODULE__{state | blocks: Map.put(state.blocks, idx, updated)}
 
@@ -850,7 +886,8 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_anthropic_delta(%__MODULE__{} = state, start_events, idx, %{
          "type" => "input_json_delta",
          "partial_json" => json_chunk
-       }) do
+       })
+       when is_binary(json_chunk) do
     block =
       Map.get(state.blocks, idx, %{
         "type" => "tool_call",
@@ -860,7 +897,7 @@ defmodule SuperPi.AI.StreamNormalizer do
         "arguments" => %{}
       })
 
-    new_raw = block["raw_json"] <> json_chunk
+    new_raw = binary_field(block, "raw_json", "") <> json_chunk
     partial = parse_partial_json(new_raw)
 
     updated = %{
@@ -889,16 +926,17 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_anthropic_delta(%__MODULE__{} = state, start_events, _idx, _unknown_delta),
     do: {start_events, state}
 
-  defp apply_openai_choice_delta(%__MODULE__{} = state, delta) do
-    delta = delta || %{}
+  defp apply_openai_choice_delta(%__MODULE__{} = state, delta) when is_map(delta) do
     {events, state} = apply_openai_content_delta(state, Map.get(delta, "content"))
     apply_openai_tool_calls_delta(state, events, Map.get(delta, "tool_calls"))
   end
 
+  defp apply_openai_choice_delta(%__MODULE__{} = state, _other), do: {[], state}
+
   defp apply_openai_content_delta(%__MODULE__{} = state, text)
        when is_binary(text) and text != "" do
     block = Map.get(state.blocks, 0, %{"type" => "text", "text" => ""})
-    updated = Map.put(block, "text", (block["text"] || "") <> text)
+    updated = Map.put(block, "text", binary_field(block, "text", "") <> text)
 
     {[{:text_delta, %{index: 0, delta: text}}],
      %__MODULE__{state | blocks: Map.put(state.blocks, 0, updated)}}
@@ -907,13 +945,16 @@ defmodule SuperPi.AI.StreamNormalizer do
   defp apply_openai_content_delta(state, _other), do: {[], state}
 
   defp apply_openai_tool_calls_delta(state, events, tc_list) when is_list(tc_list) do
-    Enum.reduce(tc_list, {events, state}, &apply_openai_tool_call/2)
+    {ev_rev, next_state} =
+      Enum.reduce(tc_list, {Enum.reverse(events), state}, &apply_openai_tool_call/2)
+
+    {Enum.reverse(ev_rev), next_state}
   end
 
   defp apply_openai_tool_calls_delta(state, events, _other), do: {events, state}
 
-  defp apply_openai_tool_call(tc, {ev_acc, %__MODULE__{} = st_acc}) do
-    idx = Map.get(tc, "index", 0) + 1
+  defp apply_openai_tool_call(tc, {ev_acc, %__MODULE__{} = st_acc}) when is_map(tc) do
+    idx = int_field(tc, "index", 0) + 1
 
     existing =
       Map.get(st_acc.blocks, idx, %{
@@ -924,11 +965,11 @@ defmodule SuperPi.AI.StreamNormalizer do
         "arguments" => %{}
       })
 
-    id = Map.get(tc, "id") || existing["id"]
-    fn_map = Map.get(tc, "function") || %{}
-    name = Map.get(fn_map, "name") || existing["name"]
-    arg_chunk = Map.get(fn_map, "arguments") || ""
-    new_raw = existing["raw_json"] <> arg_chunk
+    id = binary_field(tc, "id", existing["id"])
+    fn_map = map_field(tc, "function")
+    name = binary_field(fn_map, "name", existing["name"])
+    arg_chunk = binary_field(fn_map, "arguments", "")
+    new_raw = binary_field(existing, "raw_json", "") <> arg_chunk
     partial = parse_partial_json(new_raw)
 
     updated = %{
@@ -943,7 +984,30 @@ defmodule SuperPi.AI.StreamNormalizer do
       {:toolcall_delta,
        %{index: idx, id: id, name: name, raw_json_delta: arg_chunk, partial_args: partial}}
 
-    {ev_acc ++ [ev], %__MODULE__{st_acc | blocks: Map.put(st_acc.blocks, idx, updated)}}
+    {[ev | ev_acc], %__MODULE__{st_acc | blocks: Map.put(st_acc.blocks, idx, updated)}}
+  end
+
+  defp apply_openai_tool_call(_other, acc), do: acc
+
+  defp map_field(map, key) when is_map(map) do
+    case Map.get(map, key) do
+      val when is_map(val) -> val
+      _ -> %{}
+    end
+  end
+
+  defp int_field(map, key, default) when is_map(map) do
+    case Map.get(map, key) do
+      val when is_integer(val) -> val
+      _ -> default
+    end
+  end
+
+  defp binary_field(map, key, default) when is_map(map) do
+    case Map.get(map, key) do
+      val when is_binary(val) -> val
+      _ -> default
+    end
   end
 
   defp finalize_stream(%__MODULE__{done?: true} = state), do: {[], state}
@@ -1040,31 +1104,35 @@ defmodule SuperPi.AI.StreamNormalizer do
 
   # Repairs truncated JSON strings/objects so partial tool arguments can be inspected live
   defp repair_truncated_json(str) do
-    {in_string?, escaped?, stack} = fast_scan_json(str)
+    case fast_scan_json(str) do
+      :depth_exceeded ->
+        ""
 
-    base =
-      cond do
-        escaped? ->
-          binary_part(str, 0, byte_size(str) - 1)
+      {in_string?, escaped?, stack} ->
+        base =
+          cond do
+            escaped? ->
+              binary_part(str, 0, byte_size(str) - 1)
 
-        in_string? ->
-          strip_truncated_u(str)
+            in_string? ->
+              strip_truncated_u(str)
 
-        true ->
-          str
-      end
+            true ->
+              str
+          end
 
-    base = if in_string?, do: base <> "\"", else: base
-    base = strip_trailing_delimiters(base)
+        base = if in_string?, do: base <> "\"", else: base
+        base = strip_trailing_delimiters(base)
 
-    closed =
-      if ends_with_open_key?(base) do
-        base <> ": null"
-      else
-        base
-      end
+        closed =
+          if ends_with_open_key?(base) do
+            base <> ": null"
+          else
+            base
+          end
 
-    closed <> Enum.join(stack, "")
+        closed <> Enum.join(stack, "")
+    end
   end
 
   defp strip_truncated_u(str) do
@@ -1091,52 +1159,64 @@ defmodule SuperPi.AI.StreamNormalizer do
   end
 
   defp fast_scan_json(binary) do
-    do_fast_scan(binary, false, [])
+    do_fast_scan(binary, false, [], 0)
   end
 
-  defp do_fast_scan(binary, true = _in_str, stack) do
+  defp do_fast_scan(binary, true = _in_str, stack, depth) do
     case :binary.match(binary, ["\"", "\\"]) do
       :nomatch -> {true, false, stack}
-      {pos, 1} -> scan_in_string_match(binary, pos, stack)
+      {pos, 1} -> scan_in_string_match(binary, pos, stack, depth)
     end
   end
 
-  defp do_fast_scan(binary, false = _in_str, stack) do
+  defp do_fast_scan(binary, false = _in_str, stack, depth) do
     case :binary.match(binary, ["\"", "{", "}", "[", "]"]) do
       :nomatch -> {false, false, stack}
-      {pos, 1} -> scan_outside_string_match(binary, pos, stack)
+      {pos, 1} -> scan_outside_string_match(binary, pos, stack, depth)
     end
   end
 
-  defp scan_in_string_match(binary, pos, stack) do
+  defp scan_in_string_match(binary, pos, stack, depth) do
     rest = binary_part(binary, pos + 1, byte_size(binary) - pos - 1)
-    scan_in_string_char(:binary.at(binary, pos), rest, stack)
+    scan_in_string_char(:binary.at(binary, pos), rest, stack, depth)
   end
 
-  defp scan_in_string_char(?", rest, stack), do: do_fast_scan(rest, false, stack)
-  defp scan_in_string_char(?\\, <<>>, stack), do: {true, true, stack}
+  defp scan_in_string_char(?", rest, stack, depth), do: do_fast_scan(rest, false, stack, depth)
+  defp scan_in_string_char(?\\, <<>>, stack, _depth), do: {true, true, stack}
 
-  defp scan_in_string_char(?\\, <<_esc::8, after_esc::binary>>, stack) do
-    do_fast_scan(after_esc, true, stack)
+  defp scan_in_string_char(?\\, <<_esc::8, after_esc::binary>>, stack, depth) do
+    do_fast_scan(after_esc, true, stack, depth)
   end
 
-  defp scan_outside_string_match(binary, pos, stack) do
+  defp scan_outside_string_match(binary, pos, stack, depth) do
     rest = binary_part(binary, pos + 1, byte_size(binary) - pos - 1)
-    scan_outside_string_char(:binary.at(binary, pos), rest, stack)
+    scan_outside_string_char(:binary.at(binary, pos), rest, stack, depth)
   end
 
-  defp scan_outside_string_char(?", rest, stack), do: do_fast_scan(rest, true, stack)
-  defp scan_outside_string_char(?{, rest, stack), do: do_fast_scan(rest, false, ["}" | stack])
-  defp scan_outside_string_char(?[, rest, stack), do: do_fast_scan(rest, false, ["]" | stack])
+  defp scan_outside_string_char(?", rest, stack, depth), do: do_fast_scan(rest, true, stack, depth)
 
-  defp scan_outside_string_char(?}, rest, stack) do
-    do_fast_scan(rest, false, pop_stack(stack, "}"))
+  defp scan_outside_string_char(?{, _rest, _stack, depth) when depth >= @json_nesting_depth_max,
+    do: :depth_exceeded
+
+  defp scan_outside_string_char(?[, _rest, _stack, depth) when depth >= @json_nesting_depth_max,
+    do: :depth_exceeded
+
+  defp scan_outside_string_char(?{, rest, stack, depth),
+    do: do_fast_scan(rest, false, ["}" | stack], depth + 1)
+
+  defp scan_outside_string_char(?[, rest, stack, depth),
+    do: do_fast_scan(rest, false, ["]" | stack], depth + 1)
+
+  defp scan_outside_string_char(?}, rest, stack, depth) do
+    {next_stack, next_depth} = pop_stack(stack, "}", depth)
+    do_fast_scan(rest, false, next_stack, next_depth)
   end
 
-  defp scan_outside_string_char(?], rest, stack) do
-    do_fast_scan(rest, false, pop_stack(stack, "]"))
+  defp scan_outside_string_char(?], rest, stack, depth) do
+    {next_stack, next_depth} = pop_stack(stack, "]", depth)
+    do_fast_scan(rest, false, next_stack, next_depth)
   end
 
-  defp pop_stack([expected | rest], expected), do: rest
-  defp pop_stack(stack, _expected), do: stack
+  defp pop_stack([expected | rest], expected, depth), do: {rest, max(depth - 1, 0)}
+  defp pop_stack(stack, _expected, depth), do: {stack, depth}
 end

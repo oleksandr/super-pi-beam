@@ -516,114 +516,114 @@ defmodule SuperPi.MCP.Server do
 
   defp put_harness_choices(tool), do: tool
 
-  defp base_tool_definitions do
-    [
-      %{
-        "name" => "read",
-        "description" => "Read file contents with optional line offset and limit",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "path" => %{"type" => "string", "description" => "Relative or absolute file path"},
-            "offset" => %{"type" => "integer", "description" => "1-based starting line offset"},
-            "limit" => %{"type" => "integer", "description" => "Maximum number of lines to read"}
-          },
-          "required" => ["path"]
-        }
-      },
-      %{
-        "name" => "write",
-        "description" => "Write full contents to a file under safe FileLock isolation",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "path" => %{"type" => "string", "description" => "Path to file"},
-            "content" => %{"type" => "string", "description" => "Complete text contents to write"}
-          },
-          "required" => ["path", "content"]
-        }
-      },
-      %{
-        "name" => "edit",
-        "description" => "Perform exact string replacement in a file under safe FileLock isolation",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "path" => %{"type" => "string", "description" => "Path to file"},
-            "old_text" => %{"type" => "string", "description" => "Exact target text to replace"},
-            "new_text" => %{"type" => "string", "description" => "Replacement text"}
-          },
-          "required" => ["path", "old_text", "new_text"]
-        }
-      },
-      %{
-        "name" => "bash",
-        "description" => "Execute shell command safely with 4 MiB spill protection and timeout",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "command" => %{
-              "type" => "string",
-              "description" => "Shell command to execute in sandbox"
-            }
-          },
-          "required" => ["command"]
-        }
-      },
-      %{
-        "name" => "grep",
-        "description" => "Search files by regex pattern",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "pattern" => %{"type" => "string", "description" => "Regex pattern"},
-            "path" => %{"type" => "string", "description" => "Directory or file path to search"}
-          },
-          "required" => ["pattern"]
-        }
-      },
-      %{
-        "name" => "find",
-        "description" => "List non-ignored files matching a glob or substring pattern",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "pattern" => %{"type" => "string", "description" => "Glob pattern or substring"}
-          },
-          "required" => ["pattern"]
-        }
-      },
-      %{
-        "name" => "ls",
-        "description" => "List immediate directory entries",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "path" => %{"type" => "string", "description" => "Directory path"}
+  @base_tool_definitions [
+    %{
+      "name" => "read",
+      "description" => "Read file contents with optional line offset and limit",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Relative or absolute file path"},
+          "offset" => %{"type" => "integer", "description" => "1-based starting line offset"},
+          "limit" => %{"type" => "integer", "description" => "Maximum number of lines to read"}
+        },
+        "required" => ["path"]
+      }
+    },
+    %{
+      "name" => "write",
+      "description" => "Write full contents to a file under safe FileLock isolation",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Path to file"},
+          "content" => %{"type" => "string", "description" => "Complete text contents to write"}
+        },
+        "required" => ["path", "content"]
+      }
+    },
+    %{
+      "name" => "edit",
+      "description" => "Perform exact string replacement in a file under safe FileLock isolation",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Path to file"},
+          "old_text" => %{"type" => "string", "description" => "Exact target text to replace"},
+          "new_text" => %{"type" => "string", "description" => "Replacement text"}
+        },
+        "required" => ["path", "old_text", "new_text"]
+      }
+    },
+    %{
+      "name" => "bash",
+      "description" => "Execute shell command safely with 4 MiB spill protection and timeout",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "command" => %{
+            "type" => "string",
+            "description" => "Shell command to execute in sandbox"
           }
-        }
-      },
-      %{
-        "name" => "harness_task",
-        "description" => "Delegate an autonomous goal to the Super-Pi-BEAM durable state machine",
-        "inputSchema" => %{
-          "type" => "object",
-          "properties" => %{
-            "prompt" => %{
-              "type" => "string",
-              "description" => "Task prompt for the durable agent"
-            },
-            "harness" => %{
-              "type" => "string",
-              "description" =>
-                "Harness that runs the task (see prompts/list). Default: the connection's harness"
-            }
-          },
-          "required" => ["prompt"]
+        },
+        "required" => ["command"]
+      }
+    },
+    %{
+      "name" => "grep",
+      "description" => "Search files by regex pattern",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "pattern" => %{"type" => "string", "description" => "Regex pattern"},
+          "path" => %{"type" => "string", "description" => "Directory or file path to search"}
+        },
+        "required" => ["pattern"]
+      }
+    },
+    %{
+      "name" => "find",
+      "description" => "List non-ignored files matching a glob or substring pattern",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "pattern" => %{"type" => "string", "description" => "Glob pattern or substring"}
+        },
+        "required" => ["pattern"]
+      }
+    },
+    %{
+      "name" => "ls",
+      "description" => "List immediate directory entries",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Directory path"}
         }
       }
-    ]
-  end
+    },
+    %{
+      "name" => "harness_task",
+      "description" => "Delegate an autonomous goal to the Super-Pi-BEAM durable state machine",
+      "inputSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "prompt" => %{
+            "type" => "string",
+            "description" => "Task prompt for the durable agent"
+          },
+          "harness" => %{
+            "type" => "string",
+            "description" =>
+              "Harness that runs the task (see prompts/list). Default: the connection's harness"
+          }
+        },
+        "required" => ["prompt"]
+      }
+    }
+  ]
+
+  defp base_tool_definitions, do: @base_tool_definitions
 
   defp authorize_tool(name, args, state) do
     {session, state} = tool_session(state)
@@ -859,13 +859,20 @@ defmodule SuperPi.MCP.Server do
 
     case Map.get(result, "structured_output") do
       %{} = structured when map_size(structured) > 0 ->
-        if match?({:ok, _}, Jason.encode(structured)),
+        if json_encodable?(structured),
           do: Map.put(base, "structuredContent", structured),
           else: base
 
       _ ->
         base
     end
+  end
+
+  defp json_encodable?(term) do
+    _ = JSON.encode!(term)
+    true
+  rescue
+    _ -> false
   end
 
   defp sanitize_utf8(bin) when is_binary(bin) do

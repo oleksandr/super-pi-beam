@@ -67,12 +67,6 @@ defmodule SuperPi.Plugins.Memory do
   @index_section "memory_index"
   @default_keep_recent_tokens 20_000
 
-  def id, do: "memory"
-  def name, do: "Durable Memory"
-
-  def description,
-    do: "Searchable durable notes with a budgeted index, links and compaction harvest"
-
   @specs [
     %{
       "name" => "memory_write",
@@ -172,6 +166,12 @@ defmodule SuperPi.Plugins.Memory do
       }
     }
   ]
+
+  def id, do: "memory"
+  def name, do: "Durable Memory"
+
+  def description,
+    do: "Searchable durable notes with a budgeted index, links and compaction harvest"
 
   @doc "The four tool specs."
   def tool_specs, do: @specs

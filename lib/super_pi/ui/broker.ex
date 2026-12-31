@@ -25,6 +25,8 @@ defmodule SuperPi.UI.Broker do
   alias SuperPi.Clock
 
   @scope :super_pi_pg
+  @flush_steps_max 1_000
+  @timeout_ms_max 86_400_000
 
   @doc false
   def scope, do: @scope
@@ -57,6 +59,8 @@ defmodule SuperPi.UI.Broker do
   holds its fields, see `SuperPi.Event.permission_request/3`); `turn_id:` sets the turn id of the event.
   """
   def ask(conversation_id, request, timeout, opts \\ []) when is_map(request) do
+    opts = Keyword.validate!(opts, [:event, :turn_id])
+
     if responder?(conversation_id) do
       request_id =
         "ui-#{conversation_id}-" <>
@@ -104,15 +108,13 @@ defmodule SuperPi.UI.Broker do
   defp outcome({:ok, _}), do: "answered"
   defp outcome({:error, reason}), do: to_string(reason)
 
-  defp deadline(:infinity), do: :infinity
-  defp deadline(timeout), do: Clock.monotonic_ms() + timeout
+  defp deadline(:infinity), do: Clock.monotonic_ms() + @timeout_ms_max
+
+  defp deadline(timeout) when is_integer(timeout) and timeout >= 0,
+    do: Clock.monotonic_ms() + min(timeout, @timeout_ms_max)
 
   defp await(request_id, conversation_id, monitor, deadline) do
-    wait =
-      case deadline do
-        :infinity -> :infinity
-        at -> max(at - Clock.monotonic_ms(), 0)
-      end
+    wait = max(deadline - Clock.monotonic_ms(), 0)
 
     receive do
       {:ui_response, ^request_id, {:ok, value}} ->
@@ -134,9 +136,12 @@ defmodule SuperPi.UI.Broker do
     end
   end
 
-  defp flush(monitor) do
+  defp flush(monitor), do: flush(monitor, @flush_steps_max)
+  defp flush(_monitor, 0), do: :ok
+
+  defp flush(monitor, remaining) do
     receive do
-      {^monitor, _, _, _} -> flush(monitor)
+      {^monitor, _, _, _} -> flush(monitor, remaining - 1)
     after
       0 -> :ok
     end

@@ -326,72 +326,72 @@ defmodule SuperPi.RPC.Server do
         if byte_size(buf) + byte_size(chunk) > @line_bytes_max do
           close_transport(sock)
         else
-          new_buf = buf <> chunk
-          {lines, rem_buf} = split_lines(new_buf)
+          {lines, rem_buf} = split_lines(buf <> chunk)
           next_state = process_lines(sock, lines, client_state)
           rearm(sock)
           client_loop(sock, next_state, rem_buf)
         end
 
       {:async_rpc_reply, reply, notifs, task_pid} ->
-        if reply do
-          send_line(sock, JSON.encode!(reply) <> "\n")
-        end
-
-        # Deferred events go through the live backpressure window.
-        next_state =
-          Enum.reduce(
-            notifs,
-            Map.update(client_state, :submit_tasks, [], &List.delete(&1, task_pid)),
-            fn
-              {:deferred_event, event}, acc ->
-                {acc2, out} = enqueue_watch_event(acc, event)
-                Enum.each(out, &send_line(sock, JSON.encode!(&1) <> "\n"))
-                acc2
-
-              notif, acc ->
-                send_line(sock, JSON.encode!(notif) <> "\n")
-                acc
-            end
-          )
-
+        next_state = handle_async_rpc_reply(sock, client_state, reply, notifs, task_pid)
         client_loop(sock, next_state, buf)
 
       {:conversation_event, conv_id, event_payload} ->
-        if MapSet.member?(client_state.watched_conversations, conv_id) do
-          {next_state, notifications} = watch_event(client_state, event_payload)
-
-          Enum.each(notifications, fn notif ->
-            send_line(sock, JSON.encode!(notif) <> "\n")
-          end)
-
-          client_loop(sock, next_state, buf)
-        else
-          client_loop(sock, client_state, buf)
-        end
+        next_state = handle_conversation_event(sock, client_state, conv_id, event_payload)
+        client_loop(sock, next_state, buf)
 
       {:conversation_state, _conv_id, _status} ->
         client_loop(sock, client_state, buf)
 
       {:tcp_closed, ^sock} ->
-        Enum.each(Map.get(client_state, :submit_tasks, []), fn pid ->
-          Process.exit(pid, :kill)
-        end)
-
-        close_transport(sock)
+        shutdown_client(sock, client_state)
 
       {:tcp_error, ^sock, _reason} ->
-        Enum.each(Map.get(client_state, :submit_tasks, []), fn pid ->
-          Process.exit(pid, :kill)
-        end)
-
-        close_transport(sock)
+        shutdown_client(sock, client_state)
 
       # Anything else on the conversation topic (for example job notices). Drop it, or it
       # stays in the mailbox for the life of the connection.
       _other ->
         client_loop(sock, client_state, buf)
     end
+  end
+
+  defp handle_async_rpc_reply(sock, client_state, reply, notifs, task_pid) do
+    if reply, do: send_json(sock, reply)
+
+    # Deferred events go through the live backpressure window.
+    Enum.reduce(
+      notifs,
+      Map.update(client_state, :submit_tasks, [], &List.delete(&1, task_pid)),
+      fn
+        {:deferred_event, event}, acc ->
+          {acc2, out} = enqueue_watch_event(acc, event)
+          Enum.each(out, &send_json(sock, &1))
+          acc2
+
+        notif, acc ->
+          send_json(sock, notif)
+          acc
+      end
+    )
+  end
+
+  defp handle_conversation_event(sock, client_state, conv_id, event_payload) do
+    if MapSet.member?(client_state.watched_conversations, conv_id) do
+      {next_state, notifications} = watch_event(client_state, event_payload)
+      Enum.each(notifications, &send_json(sock, &1))
+      next_state
+    else
+      client_state
+    end
+  end
+
+  defp shutdown_client(sock, client_state) do
+    Enum.each(Map.get(client_state, :submit_tasks, []), fn pid ->
+      Process.exit(pid, :kill)
+    end)
+
+    close_transport(sock)
   end
 
   # A watched event. The replay position (`stream_seq`) is not part of the event: it goes into the
@@ -537,13 +537,8 @@ defmodule SuperPi.RPC.Server do
         _ ->
           {reply, next_state, notifications} = safe_handle_rpc_payload(line, client_state)
 
-          if reply do
-            send_line(sock, JSON.encode!(reply) <> "\n")
-          end
-
-          Enum.each(notifications, fn notif ->
-            send_line(sock, JSON.encode!(notif) <> "\n")
-          end)
+          if reply, do: send_json(sock, reply)
+          Enum.each(notifications, &send_json(sock, &1))
 
           process_lines(sock, rest, next_state)
       end
@@ -580,6 +575,8 @@ defmodule SuperPi.RPC.Server do
   end
 
   # `sock` is a socket, or `:stdio`. The client loop is the same for both.
+  defp send_json(sock, payload), do: send_line(sock, [JSON.encode!(payload), ?\n])
+
   defp send_line(:stdio, data), do: IO.binwrite(:stdio, data)
   defp send_line(sock, data), do: :gen_tcp.send(sock, data)
 

@@ -65,6 +65,8 @@ defmodule SuperPi.Memory do
   @rels ~w(related derived_from supersedes)
   @source_keys ~w(url artifact note conversation_id head_entry_id)
   @slug_re ~r/\A[a-z0-9][a-z0-9._-]{0,63}\z/
+  @supersede_hops_max 64
+  @read_links_limit 100
 
   @doc "A configuration value, with the module default."
   @spec config(atom()) :: term()
@@ -409,6 +411,7 @@ defmodule SuperPi.Memory do
               on: t.id == l.to_id,
               where: l.from_id == ^id,
               order_by: [l.id],
+              limit: @read_links_limit,
               select: {l.rel, t}
             )
           )
@@ -420,6 +423,7 @@ defmodule SuperPi.Memory do
               on: f.id == l.from_id,
               where: l.to_id == ^id,
               order_by: [l.id],
+              limit: @read_links_limit,
               select: {l.rel, f}
             )
           )
@@ -519,15 +523,30 @@ defmodule SuperPi.Memory do
   defp check_supersede(_rel, _from, _to), do: :ok
 
   # `from` is already replaced, directly or not, by `target_id`: the edge would close a loop.
-  defp superseded_chain_reaches?(%Memory{superseded_by_id: nil}, _target, _seen), do: false
+  # Fails closed (`true`) when the supersede chain exceeds `@supersede_hops_max` hops.
+  defp superseded_chain_reaches?(memory, target, seen, remaining \\ @supersede_hops_max)
 
-  defp superseded_chain_reaches?(%Memory{superseded_by_id: id}, target, _seen) when id == target,
+  defp superseded_chain_reaches?(%Memory{superseded_by_id: nil}, _target, _seen, _remaining),
+    do: false
+
+  defp superseded_chain_reaches?(_memory, _target, _seen, remaining) when remaining <= 0,
     do: true
 
-  defp superseded_chain_reaches?(%Memory{superseded_by_id: id}, target, seen) do
-    if MapSet.member?(seen, id),
-      do: true,
-      else: superseded_chain_reaches?(Repo.get!(Memory, id), target, MapSet.put(seen, id))
+  defp superseded_chain_reaches?(%Memory{superseded_by_id: id}, target, _seen, _remaining)
+       when id == target,
+       do: true
+
+  defp superseded_chain_reaches?(%Memory{superseded_by_id: id}, target, seen, remaining) do
+    if MapSet.member?(seen, id) do
+      true
+    else
+      superseded_chain_reaches?(
+        Repo.get!(Memory, id),
+        target,
+        MapSet.put(seen, id),
+        remaining - 1
+      )
+    end
   end
 
   defp mark_superseded!(to, from, seq) do

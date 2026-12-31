@@ -90,12 +90,7 @@ defmodule SuperPi.Event.Renderer.OpenAI do
   defp arg_preview(%{"path" => p}) when is_binary(p), do: "#{p}\n"
   defp arg_preview(%{"query" => q}) when is_binary(q), do: "query: #{q}\n"
 
-  defp arg_preview(other) do
-    case Jason.encode(other) do
-      {:ok, json} -> "#{json}\n"
-      _ -> "#{inspect(other)}\n"
-    end
-  end
+  defp arg_preview(other), do: "#{safe_json(other)}\n"
 
   defp out_preview(out) do
     raw = out |> out_text() |> String.trim()
@@ -106,11 +101,11 @@ defmodule SuperPi.Event.Renderer.OpenAI do
   end
 
   defp out_text(out) when is_binary(out), do: out
+  defp out_text(out), do: safe_json(out)
 
-  defp out_text(out) do
-    case Jason.encode(out) do
-      {:ok, json} -> json
-      _ -> inspect(out)
-    end
+  defp safe_json(term) do
+    JSON.encode!(term)
+  rescue
+    _ -> inspect(term)
   end
 end

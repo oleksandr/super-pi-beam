@@ -43,6 +43,7 @@ defmodule SuperPi.Conversation.Machine do
   @deferred_writes_max 64
   @tool_calls_per_turn_max 128
   @stop_timeout_ms 5_000
+  @await_timeout_ms_max 3_600_000
 
   require Logger
 
@@ -89,6 +90,8 @@ defmodule SuperPi.Conversation.Machine do
     turn_status: :ok,
     # The `await` directive of the tool batch: %{"task_ids", "policy", "children"}.
     await: nil,
+    # Monotonic-free wall-clock deadline (`Clock.system_ms/0`) for `:awaiting_children`.
+    await_deadline_ms: nil,
     # A resumed turn of a subagent child has no caller, so the machine stops when the turn ends.
     stop_when_done: false
   ]
@@ -486,6 +489,7 @@ defmodule SuperPi.Conversation.Machine do
         pending_tool_calls: [],
         completed_tool_results: [],
         await: nil,
+        await_deadline_ms: nil,
         turn_span: nil,
         turn_task_id: nil,
         turn_status: :ok,
@@ -586,6 +590,7 @@ defmodule SuperPi.Conversation.Machine do
          pending_tool_calls: [],
          completed_tool_results: [],
          await: nil,
+         await_deadline_ms: nil,
          retry_count: 0
      }, replies}
   end
@@ -862,7 +867,8 @@ defmodule SuperPi.Conversation.Machine do
 
   def handle_event(:enter, _old_state, :awaiting_children, %__MODULE__{} = data) do
     publish_live_state(data, "awaiting_children")
-    :keep_state_and_data
+    deadline_ms = Clock.system_ms() + await_timeout_ms_max()
+    {:keep_state, %__MODULE__{data | await_deadline_ms: deadline_ms}}
   end
 
   def handle_event(:internal, :await_check, :awaiting_children, %__MODULE__{} = data),
@@ -1022,7 +1028,11 @@ defmodule SuperPi.Conversation.Machine do
     {:keep_state_and_data, [{:reply, from, {:error, {:unhandled, msg}}}]}
   end
 
-  def handle_event(_event_type, _event_content, _state, _data) do
+  def handle_event(event_type, event_content, state, _data) do
+    Logger.debug(
+      "[Machine] ignoring unexpected event #{inspect(event_type)} #{inspect(event_content)} in state #{inspect(state)}"
+    )
+
     :keep_state_and_data
   end
 
@@ -1956,12 +1966,24 @@ defmodule SuperPi.Conversation.Machine do
 
   defp await_poll_ms, do: SuperPi.Config.get(:await_poll_ms, 5_000)
 
+  defp await_timeout_ms_max,
+    do: SuperPi.Config.get(:machine_await_timeout_ms_max, @await_timeout_ms_max)
+
   # Decides from the durable task, not from a message: the wake-up may have come before the machine
   # parked (the children were quick), or while no machine ran.
   defp await_check(%__MODULE__{} = data) do
     case TaskEngine.get_task(data.active_task_id) do
       %TaskSchema{status: "waiting"} ->
-        {:keep_state_and_data, [{:state_timeout, await_poll_ms(), :await_check}]}
+        if expired?(data.await_deadline_ms) do
+          Logger.warning(
+            "[Machine] awaiting_children timed out for task #{data.active_task_id} " <>
+              "(max #{await_timeout_ms_max()} ms)"
+          )
+
+          finish_run_with_error(data, :await_children_timeout)
+        else
+          {:keep_state_and_data, [{:state_timeout, await_poll_ms(), :await_check}]}
+        end
 
       %TaskSchema{status: status} = task when status in ["pending", "running"] ->
         resume_after_children(data, task)
@@ -1996,7 +2018,7 @@ defmodule SuperPi.Conversation.Machine do
         |> TaskEngine.checkpoint_task("resumed_from_children", %{})
         |> check_task(task.id, "resume after children")
 
-        {:next_state, :preparing_request, %__MODULE__{data | await: nil},
+        {:next_state, :preparing_request, %__MODULE__{data | await: nil, await_deadline_ms: nil},
          [{:next_event, :internal, :prepare}]}
 
       {:error, reason} ->

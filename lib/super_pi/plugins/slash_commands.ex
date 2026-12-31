@@ -31,65 +31,67 @@ defmodule SuperPi.Plugins.SlashCommands do
     if Map.get(agent_cfg, "disableSlashCommands", false) == true do
       :continue
     else
-      trimmed = String.trim(input)
-
-      cond do
-        String.starts_with?(trimmed, "/model ") ->
-          new_model = trimmed |> String.replace_prefix("/model ", "") |> String.trim()
-          Storage.configure_agent!(ctx.conversation_id, %{"model" => new_model})
-          :handled
-
-        String.starts_with?(trimmed, "/mode ") ->
-          new_mode =
-            trimmed |> String.replace_prefix("/mode ", "") |> String.trim() |> String.downcase()
-
-          cond do
-            new_mode not in ["auto", "accept-edits", "plan"] ->
-              {:error, "Unknown permission mode #{inspect(new_mode)}."}
-
-            Permissions.rank_of(new_mode) >
-                Permissions.rank_of(agent_cfg["maxExecutionMode"] || "auto") ->
-              {:error, "Permission mode exceeds this harness's ceiling."}
-
-            true ->
-              Storage.configure_agent!(ctx.conversation_id, %{"executionMode" => new_mode})
-              :handled
-          end
-
-        trimmed == "/plan" or String.starts_with?(trimmed, "/plan ") ->
-          rest = trimmed |> String.replace_prefix("/plan", "") |> String.trim()
-
-          changes = %{"executionMode" => "plan", "dangerouslySkipPermissions" => false}
-
-          Storage.configure_agent!(ctx.conversation_id, changes)
-          if rest == "", do: :handled, else: {:transform, rest, []}
-
-        String.starts_with?(trimmed, "/goal ") ->
-          rest = trimmed |> String.replace_prefix("/goal ", "") |> String.trim()
-
-          Storage.configure_agent!(ctx.conversation_id, %{
-            "goalVerification" => true,
-            "goal" => rest
-          })
-
-          expanded =
-            "[MODE: GOAL] Execute this task thoroughly until the goal is 100% verified and complete:\n" <>
-              rest
-
-          {:transform, expanded, []}
-
-        String.starts_with?(trimmed, "/boost ") ->
-          rest = trimmed |> String.replace_prefix("/boost ", "") |> String.trim()
-
-          expanded =
-            "[MODE: BOOST] Apply deep architectural reasoning, multiple perspectives, and rigorous verification:\n" <>
-              rest
-
-          {:transform, expanded, []}
-
-        true ->
-          :continue
-      end
+      dispatch_command(String.trim(input), agent_cfg, ctx)
     end
+  end
+
+  defp dispatch_command("/model " <> rest, _agent_cfg, ctx) do
+    Storage.configure_agent!(ctx.conversation_id, %{"model" => String.trim(rest)})
+    :handled
+  end
+
+  defp dispatch_command("/mode " <> rest, agent_cfg, ctx) do
+    handle_mode_command(rest |> String.trim() |> String.downcase(), agent_cfg, ctx)
+  end
+
+  defp dispatch_command("/plan", _agent_cfg, ctx), do: handle_plan_command("", ctx)
+
+  defp dispatch_command("/plan " <> rest, _agent_cfg, ctx),
+    do: handle_plan_command(String.trim(rest), ctx)
+
+  defp dispatch_command("/goal " <> rest, _agent_cfg, ctx) do
+    goal = String.trim(rest)
+
+    Storage.configure_agent!(ctx.conversation_id, %{
+      "goalVerification" => true,
+      "goal" => goal
+    })
+
+    expanded =
+      "[MODE: GOAL] Execute this task thoroughly until the goal is 100% verified and complete:\n" <>
+        goal
+
+    {:transform, expanded, []}
+  end
+
+  defp dispatch_command("/boost " <> rest, _agent_cfg, _ctx) do
+    expanded =
+      "[MODE: BOOST] Apply deep architectural reasoning, multiple perspectives, and rigorous verification:\n" <>
+        String.trim(rest)
+
+    {:transform, expanded, []}
+  end
+
+  defp dispatch_command(_other, _agent_cfg, _ctx), do: :continue
+
+  defp handle_mode_command(new_mode, _agent_cfg, _ctx)
+       when new_mode not in ["auto", "accept-edits", "plan"] do
+    {:error, "Unknown permission mode #{inspect(new_mode)}."}
+  end
+
+  defp handle_mode_command(new_mode, agent_cfg, ctx) do
+    if Permissions.rank_of(new_mode) >
+         Permissions.rank_of(agent_cfg["maxExecutionMode"] || "auto") do
+      {:error, "Permission mode exceeds this harness's ceiling."}
+    else
+      Storage.configure_agent!(ctx.conversation_id, %{"executionMode" => new_mode})
+      :handled
+    end
+  end
+
+  defp handle_plan_command(rest, ctx) do
+    changes = %{"executionMode" => "plan", "dangerouslySkipPermissions" => false}
+    Storage.configure_agent!(ctx.conversation_id, changes)
+    if rest == "", do: :handled, else: {:transform, rest, []}
   end
 end

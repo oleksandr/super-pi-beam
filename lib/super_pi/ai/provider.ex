@@ -71,16 +71,25 @@ defmodule SuperPi.AI.Provider do
   def format_error(%{reason: reason}), do: format_error(reason)
   def format_error(reason), do: inspect(reason)
 
-  defp body_message(%{"error" => %{"message" => message}}) when is_binary(message), do: message
-  defp body_message(%{"error" => message}) when is_binary(message), do: message
-  defp body_message([first | _]), do: body_message(first)
+  @body_message_depth_max 4
 
-  defp body_message(raw) when is_binary(raw) and raw != "" do
+  defp body_message(term), do: body_message(term, @body_message_depth_max)
+
+  defp body_message(_term, depth_remaining) when depth_remaining <= 0, do: nil
+
+  defp body_message(%{"error" => %{"message" => message}}, _depth_remaining)
+       when is_binary(message),
+       do: message
+
+  defp body_message(%{"error" => message}, _depth_remaining) when is_binary(message), do: message
+  defp body_message([first | _], depth_remaining), do: body_message(first, depth_remaining - 1)
+
+  defp body_message(raw, depth_remaining) when is_binary(raw) and raw != "" do
     case JSON.decode(raw) do
-      {:ok, decoded} -> body_message(decoded)
+      {:ok, decoded} -> body_message(decoded, depth_remaining - 1)
       _ -> String.slice(raw, 0, 500)
     end
   end
 
-  defp body_message(_), do: nil
+  defp body_message(_, _depth_remaining), do: nil
 end

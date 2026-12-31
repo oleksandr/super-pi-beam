@@ -285,9 +285,8 @@ defmodule SuperPi.Event.Renderer.ACP do
   defp text(out) when is_binary(out), do: out
 
   defp text(out) do
-    case Jason.encode(out) do
-      {:ok, json} -> json
-      _ -> inspect(out)
-    end
+    JSON.encode!(out)
+  rescue
+    _ -> inspect(out)
   end
 end

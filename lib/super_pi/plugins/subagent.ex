@@ -64,10 +64,6 @@ defmodule SuperPi.Plugins.Subagent do
   alias SuperPi.Plugins.Permissions
   alias SuperPi.Workers.SubagentWorker
 
-  def id, do: "subagent"
-  def name, do: "Subagent Delegation"
-  def description, do: "Delegates focused tasks to child conversations with their own model loop"
-
   @read_only_roles ["scout", "planner", "reviewer", "researcher"]
   @roles @read_only_roles ++ ["worker"]
   @never_in_child ["delegate_subagent", "ask_question", "handoff"]
@@ -147,6 +143,10 @@ defmodule SuperPi.Plugins.Subagent do
       }
     }
   }
+
+  def id, do: "subagent"
+  def name, do: "Subagent Delegation"
+  def description, do: "Delegates focused tasks to child conversations with their own model loop"
 
   @impl true
   def before_agent_start(agent_cfg, _ctx) do

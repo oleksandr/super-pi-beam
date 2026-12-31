@@ -49,61 +49,76 @@ defmodule SuperPi.AI.VirtualModel do
 
   def resolve("", _opts), do: raise(ArgumentError, "model_spec cannot be empty")
 
-  def resolve(model_spec, opts) when is_binary(model_spec) do
-    use_fallback? = Keyword.get(opts, :fallback, false)
+  def resolve(model_spec, opts) when is_binary(model_spec) and is_list(opts) do
+    opts = Keyword.validate!(opts, [:provider, fallback: false, thinking_budget: 0])
 
     case Map.get(@virtual_models, model_spec) do
-      %{provider: p, model: m, thinking_budget: tb, fallback: {fp, fm}} ->
-        if use_fallback? do
-          %{provider: fp, model: fm, thinking_budget: tb, virtual_name: model_spec}
-        else
-          %{provider: p, model: m, thinking_budget: tb, virtual_name: model_spec}
-        end
+      %{} = entry -> resolve_virtual(model_spec, entry, opts)
+      nil -> resolve_explicit(model_spec, opts)
+    end
+  end
 
-      nil ->
-        case String.split(model_spec, "/", parts: 2) do
-          [prov_str, mod_id] ->
-            if mod_id == "" do
-              raise ArgumentError, "model id cannot be empty in #{inspect(model_spec)}"
-            end
+  defp resolve_virtual(model_spec, entry, opts) do
+    {provider, model} =
+      if Keyword.fetch!(opts, :fallback) do
+        entry.fallback
+      else
+        {entry.provider, entry.model}
+      end
 
-            %{
-              provider: parse_provider(prov_str),
-              model: mod_id,
-              thinking_budget: Keyword.get(opts, :thinking_budget, 0),
-              virtual_name: nil
-            }
+    %{
+      provider: provider,
+      model: model,
+      thinking_budget: entry.thinking_budget,
+      virtual_name: model_spec
+    }
+  end
 
-          [mod_id] ->
-            if mod_id == "" do
-              raise ArgumentError, "model id cannot be empty"
-            end
+  defp resolve_explicit(model_spec, opts) do
+    case String.split(model_spec, "/", parts: 2) do
+      [prov_str, mod_id] -> resolve_prefixed(prov_str, mod_id, model_spec, opts)
+      [mod_id] -> resolve_bare(mod_id, opts)
+    end
+  end
 
-            provider =
-              cond do
-                Keyword.has_key?(opts, :provider) ->
-                  Keyword.get(opts, :provider)
+  defp resolve_prefixed(_prov_str, "", model_spec, _opts) do
+    raise ArgumentError, "model id cannot be empty in #{inspect(model_spec)}"
+  end
 
-                String.starts_with?(mod_id, ["claude-", "anthropic"]) ->
-                  :anthropic
+  defp resolve_prefixed(prov_str, mod_id, _model_spec, opts) do
+    %{
+      provider: parse_provider(prov_str),
+      model: mod_id,
+      thinking_budget: Keyword.fetch!(opts, :thinking_budget),
+      virtual_name: nil
+    }
+  end
 
-                String.starts_with?(mod_id, ["gpt-", "o1", "o3", "o4", "chatgpt"]) ->
-                  :openai
+  defp resolve_bare("", _opts) do
+    raise ArgumentError, "model id cannot be empty"
+  end
 
-                String.starts_with?(mod_id, ["gemini-", "google"]) ->
-                  :google
+  defp resolve_bare(mod_id, opts) do
+    provider =
+      case Keyword.fetch(opts, :provider) do
+        {:ok, p} -> p
+        :error -> infer_provider!(mod_id)
+      end
 
-                true ->
-                  raise ArgumentError, "cannot infer provider for model #{inspect(mod_id)}"
-              end
+    %{
+      provider: provider,
+      model: mod_id,
+      thinking_budget: Keyword.fetch!(opts, :thinking_budget),
+      virtual_name: nil
+    }
+  end
 
-            %{
-              provider: provider,
-              model: mod_id,
-              thinking_budget: Keyword.get(opts, :thinking_budget, 0),
-              virtual_name: nil
-            }
-        end
+  defp infer_provider!(mod_id) do
+    cond do
+      String.starts_with?(mod_id, ["claude-", "anthropic"]) -> :anthropic
+      String.starts_with?(mod_id, ["gpt-", "o1", "o3", "o4", "chatgpt"]) -> :openai
+      String.starts_with?(mod_id, ["gemini-", "google"]) -> :google
+      true -> raise ArgumentError, "cannot infer provider for model #{inspect(mod_id)}"
     end
   end
 

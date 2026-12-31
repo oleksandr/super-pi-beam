@@ -32,6 +32,7 @@ defmodule SuperPi.Durable.TaskEngine do
 
   # Clears the lease of a task that reconciliation changes, so the old owner is fenced.
   @unleased %{lease: nil, lease_expires_ms: nil}
+  @subtree_depth_max 64
 
   @doc """
   Creates a new durable task in `"pending"` status.
@@ -781,14 +782,30 @@ defmodule SuperPi.Durable.TaskEngine do
     end
   end
 
-  defp abort_subtree_bottom_up!(task_id, seq) do
+  defp abort_subtree_bottom_up!(
+         task_id,
+         seq,
+         visited \\ MapSet.new(),
+         remaining \\ @subtree_depth_max
+       ) do
+    invariant!(
+      remaining > 0,
+      "abort_subtree_bottom_up! exceeded max depth #{@subtree_depth_max} at task #{task_id}"
+    )
+
+    invariant!(
+      not MapSet.member?(visited, task_id),
+      "abort_subtree_bottom_up! detected cycle at task #{task_id}"
+    )
+
+    visited = MapSet.put(visited, task_id)
     task = lock_task(task_id) || raise Ecto.NoResultsError, queryable: TaskSchema
     mark_abort_requested!(task)
 
     task_id
     |> list_foreground_owned_children()
     |> Enum.reject(&TaskSchema.terminal?/1)
-    |> Enum.each(&abort_subtree_bottom_up!(&1.id, seq))
+    |> Enum.each(&abort_subtree_bottom_up!(&1.id, seq, visited, remaining - 1))
 
     settled = settle_aborted_task!(Repo.get!(TaskSchema, task_id), seq)
 
@@ -842,18 +859,53 @@ defmodule SuperPi.Durable.TaskEngine do
     end
   end
 
-  defp reconcile_parent_after_child_settled!(%TaskSchema{owner_task_id: nil}, _seq), do: :ok
+  defp reconcile_parent_after_child_settled!(
+         child,
+         seq,
+         visited \\ MapSet.new(),
+         remaining \\ @subtree_depth_max
+       )
 
-  defp reconcile_parent_after_child_settled!(%TaskSchema{owner_task_id: parent_id} = child, seq) do
+  defp reconcile_parent_after_child_settled!(
+         %TaskSchema{owner_task_id: nil},
+         _seq,
+         _visited,
+         _remaining
+       ),
+       do: :ok
+
+  defp reconcile_parent_after_child_settled!(
+         %TaskSchema{owner_task_id: parent_id} = child,
+         seq,
+         visited,
+         remaining
+       ) do
+    invariant!(
+      remaining > 0,
+      "reconcile_parent_after_child_settled! exceeded max depth #{@subtree_depth_max} at task #{child.id}"
+    )
+
+    invariant!(
+      not MapSet.member?(visited, child.id),
+      "reconcile_parent_after_child_settled! detected cycle at task #{child.id}"
+    )
+
     invariant!(
       TaskSchema.terminal?(child),
       "reconcile_parent_after_child_settled! called with non-terminal child #{child.status}"
     )
 
+    visited = MapSet.put(visited, child.id)
+
+    invariant!(
+      not MapSet.member?(visited, parent_id),
+      "reconcile_parent_after_child_settled! detected cycle at task #{parent_id}"
+    )
+
     # Same lock `wait_for_children/3` takes: see its doc.
     case lock_task(parent_id) do
       %TaskSchema{status: "completing"} = parent ->
-        reconcile_completing_parent!(parent, seq)
+        reconcile_completing_parent!(parent, seq, visited, remaining - 1)
 
       %TaskSchema{status: "waiting", waiting_on_task_ids: %{"ids" => watched_ids}} = parent ->
         reconcile_waiting_parent!(parent, child, watched_ids, seq)
@@ -863,10 +915,10 @@ defmodule SuperPi.Durable.TaskEngine do
     end
   end
 
-  defp reconcile_completing_parent!(%TaskSchema{} = parent, seq) do
+  defp reconcile_completing_parent!(%TaskSchema{} = parent, seq, visited, remaining) do
     if list_live_owned_children(parent.id) == [] do
       done_parent = transition!(parent, "completed", %{}, seq)
-      reconcile_parent_after_child_settled!(done_parent, seq)
+      reconcile_parent_after_child_settled!(done_parent, seq, visited, remaining)
     end
   end
 

@@ -16,6 +16,8 @@ defmodule SuperPi.Env.SandboxRunner do
 
   @default_max_heap_words 16_777_216
   @default_timeout_ms 30_000
+  @watch_init_timeout_ms 10_000
+  @kill_tree_depth_max 32
   @spill_threshold_bytes 4 * 1024 * 1024
   @preview_bytes 16 * 1024
 
@@ -79,12 +81,26 @@ defmodule SuperPi.Env.SandboxRunner do
     end)
   end
 
-  defp watch_owner(owner_ref, task, os_pid) do
+  defp watch_owner(owner_ref, nil, os_pid) do
     receive do
       {:task, pid} ->
         Process.monitor(pid)
         watch_owner(owner_ref, pid, os_pid)
 
+      {:os_pid, pid} ->
+        watch_owner(owner_ref, nil, pid)
+
+      {:DOWN, ^owner_ref, :process, _, _} ->
+        kill_process_tree(os_pid)
+        kill_owned_task(nil)
+    after
+      @watch_init_timeout_ms ->
+        :ok
+    end
+  end
+
+  defp watch_owner(owner_ref, task, os_pid) do
+    receive do
       {:os_pid, pid} ->
         watch_owner(owner_ref, task, pid)
 
@@ -320,24 +336,37 @@ defmodule SuperPi.Env.SandboxRunner do
   defp kill_process_tree(nil), do: :ok
 
   defp kill_process_tree(os_pid) when is_integer(os_pid) do
-    pid_str = Integer.to_string(os_pid)
-
-    case System.cmd("pgrep", ["-P", pid_str]) do
-      {out, 0} ->
-        out
-        |> String.split("\n", trim: true)
-        |> Enum.each(fn child_pid ->
-          case Integer.parse(child_pid) do
-            {c_pid, _} -> kill_process_tree(c_pid)
-            _ -> :ok
-          end
-        end)
-
-      _ ->
-        :ok
-    end
-
-    System.cmd("kill", ["-KILL", pid_str], stderr_to_stdout: true)
+    do_kill_process_tree(os_pid, @kill_tree_depth_max, MapSet.new())
     :ok
+  end
+
+  defp do_kill_process_tree(_os_pid, depth, visited) when depth <= 0, do: visited
+
+  defp do_kill_process_tree(os_pid, depth, visited) do
+    if MapSet.member?(visited, os_pid) do
+      visited
+    else
+      visited = MapSet.put(visited, os_pid)
+      pid_str = Integer.to_string(os_pid)
+
+      visited =
+        case System.cmd("pgrep", ["-P", pid_str]) do
+          {out, 0} ->
+            out
+            |> String.split("\n", trim: true)
+            |> Enum.reduce(visited, fn child_pid, acc ->
+              case Integer.parse(child_pid) do
+                {c_pid, _} -> do_kill_process_tree(c_pid, depth - 1, acc)
+                _ -> acc
+              end
+            end)
+
+          _ ->
+            visited
+        end
+
+      System.cmd("kill", ["-KILL", pid_str], stderr_to_stdout: true)
+      visited
+    end
   end
 end

@@ -24,10 +24,15 @@ defmodule SuperPi.Web.Search.SearxNG do
 
     case Req.get(req) do
       {:ok, %Req.Response{status: 200, body: %{} = body}} ->
-        results = body["results"] || []
+        results =
+          case body do
+            %{"results" => list} when is_list(list) -> list
+            _ -> []
+          end
 
         {:ok,
          results
+         |> Enum.filter(&is_map/1)
          |> Enum.map(&Search.result(&1["title"], &1["url"], &1["content"]))
          |> Enum.reject(&is_nil/1)
          |> Enum.take(max_results)}

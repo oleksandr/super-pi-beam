@@ -58,6 +58,8 @@ defmodule SuperPi.ACP.Server do
   @protocol_version 1
   @prompt_timeout_ms 600_000
   @fs_timeout_ms 10_000
+  @sessions_max 256
+  @pending_max 256
 
   @enforce_keys [:send]
   defstruct send: nil,
@@ -192,11 +194,15 @@ defmodule SuperPi.ACP.Server do
 
   @impl true
   def handle_call({:fs_read, conversation_id, path, opts}, from, st) do
-    case Map.get(st.by_conversation, conversation_id) do
-      nil ->
+    cond do
+      map_size(st.pending) >= @pending_max ->
+        {:reply, {:error, :too_many_pending_requests}, st}
+
+      not Map.has_key?(st.by_conversation, conversation_id) ->
         {:reply, {:error, :no_session}, st}
 
-      session_id ->
+      true ->
+        session_id = Map.fetch!(st.by_conversation, conversation_id)
         {id, st} = next_id(st)
 
         params =
@@ -264,7 +270,8 @@ defmodule SuperPi.ACP.Server do
   end
 
   defp handle_message("session/new", id, params, st) do
-    with {:ok, cwd} <- fetch_cwd(params),
+    with :ok <- check_session_capacity(st),
+         {:ok, cwd} <- fetch_cwd(params),
          {:ok, directories} <- fetch_additional_directories(params),
          {:ok, harness} <- Session.pick_harness(params["_meta"]) do
       session = Session.create(st.principal, cwd, harness, additional_directories: directories)
@@ -287,6 +294,7 @@ defmodule SuperPi.ACP.Server do
     with {:ok, cwd} <- fetch_cwd(params),
          {:ok, directories} <- fetch_additional_directories(params),
          {:ok, session_id} <- fetch_string(params, "sessionId"),
+         :ok <- check_session_capacity(st, session_id),
          {:ok, session} <-
            Session.load(st.principal, session_id, cwd, additional_directories: directories)
            |> or_not_found(session_id) do
@@ -307,7 +315,8 @@ defmodule SuperPi.ACP.Server do
   end
 
   defp handle_message("_superpi/session/fork", id, params, st) do
-    with {:ok, session} <- fetch_session(st, params),
+    with :ok <- check_session_capacity(st),
+         {:ok, session} <- fetch_session(st, params),
          {:ok, forked} <- Session.fork(st.principal, session) do
       st = attach(st, forked)
       reply(st, id, %{"sessionId" => forked.id})
@@ -536,7 +545,23 @@ defmodule SuperPi.ACP.Server do
     put_session(st, %{session | last_end: type}) |> render_event(session_id, ev)
   end
 
+  defp handle_event(
+         session_id,
+         %Event{type: "ui_resolved", data: %{"request_id" => broker_request_id}} = ev,
+         st
+       ) do
+    st = drop_pending_permission(st, broker_request_id)
+    render_event(st, session_id, ev)
+  end
+
   defp handle_event(session_id, ev, st), do: render_event(st, session_id, ev)
+
+  defp drop_pending_permission(st, broker_request_id) do
+    case Enum.find(st.pending, fn {_id, entry} -> entry == {:permission, broker_request_id} end) do
+      {id, _} -> %{st | pending: Map.delete(st.pending, id)}
+      nil -> st
+    end
+  end
 
   defp render_event(st, session_id, ev) do
     session = Map.fetch!(st.sessions, session_id)
@@ -557,9 +582,17 @@ defmodule SuperPi.ACP.Server do
         notify_update(acc, session_id, update)
 
       {:permission, params, broker_request_id}, acc ->
-        {id, acc} = next_id(acc)
-        acc = put_in(acc.pending[id], {:permission, broker_request_id})
-        send_request(acc, id, "session/request_permission", params)
+        if map_size(acc.pending) < @pending_max do
+          {id, acc} = next_id(acc)
+          acc = put_in(acc.pending[id], {:permission, broker_request_id})
+          send_request(acc, id, "session/request_permission", params)
+        else
+          Logger.warning(
+            "[ACP] pending request limit (#{@pending_max}) reached; dropping permission request #{broker_request_id}"
+          )
+
+          acc
+        end
     end)
   end
 
@@ -610,6 +643,15 @@ defmodule SuperPi.ACP.Server do
   defp next_id(st), do: {"agent-#{st.next_id}", %{st | next_id: st.next_id + 1}}
 
   # --- Sessions ---
+
+  defp check_session_capacity(st, session_id \\ nil) do
+    if (session_id != nil and Map.has_key?(st.sessions, session_id)) or
+         map_size(st.sessions) < @sessions_max do
+      :ok
+    else
+      {:error, "Maximum number of sessions (#{@sessions_max}) reached"}
+    end
+  end
 
   defp attach(st, session) do
     Event.unsubscribe(session.conversation_id)

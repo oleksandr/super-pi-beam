@@ -7,6 +7,8 @@ defmodule SuperPi.Durable.Storage do
   - Entry appending with `head` markers and `ContextEdit` operations
   """
 
+  require Logger
+
   alias SuperPi.Repo
   import Ecto.Query, only: [from: 2, lock: 2]
 
@@ -52,21 +54,7 @@ defmodule SuperPi.Durable.Storage do
     Process.put(:super_pi_tx_cache_writes, outer_writes || %{})
 
     try do
-      Repo.transaction(
-        fn ->
-          # Drained documents get their own seq: `fun` may write the same
-          # document, and (document_id, seq) is unique.
-          drain_seq = if items_to_drain == [], do: nil, else: next_seq!()
-          seq = next_seq!()
-
-          Enum.each(items_to_drain, fn {{scope_kind, scope_id, kind, key}, value} ->
-            Doc.put_doc(scope_kind, scope_id, kind, value, drain_seq, key: key)
-          end)
-
-          fun.(seq)
-        end,
-        opts
-      )
+      Repo.transaction(fn -> run_commit_tx(fun, items_to_drain) end, opts)
     rescue
       e ->
         discard_tx_cache(items_to_drain, outer_keys, outer_writes)
@@ -77,37 +65,53 @@ defmodule SuperPi.Durable.Storage do
         :erlang.raise(kind, reason, __STACKTRACE__)
     else
       {:ok, res} ->
-        keys = Process.get(:super_pi_tx_doc_keys, [])
-        writes = Process.get(:super_pi_tx_cache_writes, %{})
-
-        if outer_keys do
-          # The outer transaction decides: it drops these keys when it rolls back, and tells the
-          # other nodes when it commits.
-          Process.put(:super_pi_tx_doc_keys, keys ++ outer_keys)
-          Process.put(:super_pi_tx_cache_writes, writes)
-        else
-          # Publish committed cache entries only after the transaction has committed, preventing
-          # concurrent readers from observing uncommitted (dirty) writes.
-          Doc.commit_tx_cache(writes)
-
-          Enum.each(items_to_drain, fn {key, val} ->
-            case :ets.lookup(:super_pi_deferred_pending, key) do
-              [{^key, ^val}] -> :ets.delete(:super_pi_deferred_pending, key)
-              _ -> :ok
-            end
-          end)
-
-          # The commit is done, so other nodes may now drop their cached copies.
-          SuperPi.Durable.DocCache.broadcast(keys)
-          Process.delete(:super_pi_tx_doc_keys)
-          Process.delete(:super_pi_tx_cache_writes)
-        end
-
+        finalize_commit(items_to_drain, outer_keys)
         res
 
       {:error, reason} ->
         discard_tx_cache(items_to_drain, outer_keys, outer_writes)
         {:error, reason}
+    end
+  end
+
+  defp run_commit_tx(fun, items_to_drain) do
+    # Drained documents get their own seq: `fun` may write the same
+    # document, and (document_id, seq) is unique.
+    drain_seq = if items_to_drain == [], do: nil, else: next_seq!()
+    seq = next_seq!()
+
+    Enum.each(items_to_drain, fn {{scope_kind, scope_id, kind, key}, value} ->
+      Doc.put_doc(scope_kind, scope_id, kind, value, drain_seq, key: key)
+    end)
+
+    fun.(seq)
+  end
+
+  defp finalize_commit(items_to_drain, outer_keys) do
+    keys = Process.get(:super_pi_tx_doc_keys, [])
+    writes = Process.get(:super_pi_tx_cache_writes, %{})
+
+    if outer_keys do
+      # The outer transaction decides: it drops these keys when it rolls back, and tells the
+      # other nodes when it commits.
+      Process.put(:super_pi_tx_doc_keys, keys ++ outer_keys)
+      Process.put(:super_pi_tx_cache_writes, writes)
+    else
+      # Publish committed cache entries only after the transaction has committed, preventing
+      # concurrent readers from observing uncommitted (dirty) writes.
+      Doc.commit_tx_cache(writes)
+
+      Enum.each(items_to_drain, fn {key, val} ->
+        case :ets.lookup(:super_pi_deferred_pending, key) do
+          [{^key, ^val}] -> :ets.delete(:super_pi_deferred_pending, key)
+          _ -> :ok
+        end
+      end)
+
+      # The commit is done, so other nodes may now drop their cached copies.
+      SuperPi.Durable.DocCache.broadcast(keys)
+      Process.delete(:super_pi_tx_doc_keys)
+      Process.delete(:super_pi_tx_cache_writes)
     end
   end
 
@@ -150,8 +154,15 @@ defmodule SuperPi.Durable.Storage do
   """
   def tx_opts do
     case Application.get_env(:super_pi, :storage_backend, :sqlite) do
-      :sqlite -> [mode: :immediate]
-      _ -> []
+      :sqlite ->
+        [mode: :immediate]
+
+      :postgres ->
+        []
+
+      other ->
+        raise ArgumentError,
+              "unknown :storage_backend #{inspect(other)}, expected :sqlite or :postgres"
     end
   end
 
@@ -181,7 +192,9 @@ defmodule SuperPi.Durable.Storage do
       _ -> 0
     end
   rescue
-    _ -> 0
+    e ->
+      Logger.warning("current_seq failed, returning 0: #{Exception.message(e)}")
+      0
   end
 
   @doc """

@@ -27,6 +27,8 @@ defmodule SuperPi.Discovery do
   """
 
   @dot_dirs [".agents", ".agent", "_agents", "_agent"]
+  @manifest_depth_max 32
+  @ancestor_depth_max 64
 
   @doc "Discover primary profiles, nearest workspace first. Subagent definitions are reserved for phase 2."
   def discover_agents(roots, opts \\ []) do
@@ -137,16 +139,18 @@ defmodule SuperPi.Discovery do
   def ancestor_chain(start_dir) when is_binary(start_dir) do
     expanded = Path.expand(start_dir)
 
-    case find_git_root(expanded) do
+    case find_git_root(expanded, @ancestor_depth_max) do
       {:ok, git_root} ->
-        do_ancestor_chain_to_root(expanded, git_root, [])
+        do_ancestor_chain_to_root(expanded, git_root, [], @ancestor_depth_max)
 
       :error ->
         [expanded]
     end
   end
 
-  defp find_git_root(dir) do
+  defp find_git_root(_dir, depth) when depth <= 0, do: :error
+
+  defp find_git_root(dir, depth) do
     if File.exists?(Path.join(dir, ".git")) do
       {:ok, dir}
     else
@@ -155,19 +159,28 @@ defmodule SuperPi.Discovery do
       if parent == dir do
         :error
       else
-        find_git_root(parent)
+        find_git_root(parent, depth - 1)
       end
     end
   end
 
-  defp do_ancestor_chain_to_root(dir, git_root, acc) do
-    next_acc = acc ++ [dir]
+  defp do_ancestor_chain_to_root(_dir, _git_root, acc, depth) when depth <= 0 do
+    Enum.reverse(acc)
+  end
+
+  defp do_ancestor_chain_to_root(dir, git_root, acc, depth) do
+    next_acc = [dir | acc]
 
     if dir == git_root do
-      next_acc
+      Enum.reverse(next_acc)
     else
       parent = Path.dirname(dir)
-      do_ancestor_chain_to_root(parent, git_root, next_acc)
+
+      if parent == dir do
+        Enum.reverse(next_acc)
+      else
+        do_ancestor_chain_to_root(parent, git_root, next_acc, depth - 1)
+      end
     end
   end
 
@@ -263,89 +276,30 @@ defmodule SuperPi.Discovery do
   applying `include_only` and `exclude` regex/glob filters.
   """
   def resolve_json_manifest(manifest_path, repo_root, visited \\ MapSet.new()) do
+    do_resolve_json_manifest(manifest_path, repo_root, visited, @manifest_depth_max)
+  end
+
+  defp do_resolve_json_manifest(_manifest_path, _repo_root, _visited, depth) when depth <= 0 do
+    []
+  end
+
+  defp do_resolve_json_manifest(manifest_path, repo_root, visited, depth) do
     expanded = Path.expand(manifest_path)
 
     if MapSet.member?(visited, expanded) or not File.regular?(expanded) do
       []
     else
-      visited = MapSet.put(visited, expanded)
+      next_visited = MapSet.put(visited, expanded)
 
-      case File.read(expanded) |> elem_or_nil() |> decode_json_safe() do
+      case expanded |> File.read() |> elem_or_nil() |> decode_json_safe() do
         %{} = data ->
           base_dir = Path.dirname(expanded)
-
-          manifest_repo_root =
-            case find_git_root(base_dir) do
-              {:ok, root} -> root
-              _ -> repo_root || base_dir
-            end
-
-          raw_inherits =
-            case Map.get(data, "inherits") do
-              list when is_list(list) -> list
-              _ -> []
-            end
+          manifest_repo_root = resolve_manifest_repo_root(base_dir, repo_root)
 
           inherited =
-            raw_inherits
-            |> Enum.flat_map(fn item ->
-              {item_path, inc_only, exc} =
-                cond do
-                  is_binary(item) ->
-                    {item, nil, nil}
+            resolve_manifest_inherits(data, base_dir, manifest_repo_root, next_visited, depth - 1)
 
-                  is_map(item) ->
-                    {Map.get(item, "path", ""), Map.get(item, "include_only"),
-                     Map.get(item, "exclude")}
-
-                  true ->
-                    {"", nil, nil}
-                end
-
-              if is_binary(item_path) and item_path != "" do
-                inc_path = resolve_custom_path(item_path, base_dir, manifest_repo_root)
-                sub = resolve_json_manifest(inc_path, manifest_repo_root, visited)
-                filter_manifest_items(sub, sanitize_patterns(inc_only), sanitize_patterns(exc))
-              else
-                []
-              end
-            end)
-
-          raw_entries =
-            case Map.get(data, "entries") do
-              list when is_list(list) -> list
-              _ -> []
-            end
-
-          own_entries =
-            raw_entries
-            |> Enum.flat_map(fn item ->
-              {item_path, inc_only, exc} =
-                cond do
-                  is_binary(item) ->
-                    {item, nil, nil}
-
-                  is_map(item) ->
-                    {Map.get(item, "path", ""), Map.get(item, "include_only"),
-                     Map.get(item, "exclude")}
-
-                  true ->
-                    {"", nil, nil}
-                end
-
-              if is_binary(item_path) and item_path != "" do
-                [
-                  %{
-                    path: resolve_custom_path(item_path, base_dir, manifest_repo_root),
-                    include_only: sanitize_patterns(inc_only),
-                    exclude: sanitize_patterns(exc)
-                  }
-                ]
-              else
-                []
-              end
-            end)
-
+          own_entries = resolve_manifest_entries(data, base_dir, manifest_repo_root)
           inherited ++ own_entries
 
         _ ->
@@ -353,6 +307,64 @@ defmodule SuperPi.Discovery do
       end
     end
   end
+
+  defp resolve_manifest_repo_root(base_dir, fallback_root) do
+    case find_git_root(base_dir, @ancestor_depth_max) do
+      {:ok, root} -> root
+      _ -> fallback_root || base_dir
+    end
+  end
+
+  defp resolve_manifest_inherits(data, base_dir, repo_root, visited, depth) do
+    data
+    |> manifest_list("inherits")
+    |> Enum.flat_map(fn item ->
+      case parse_manifest_item(item) do
+        {item_path, inc_only, exc} when is_binary(item_path) and item_path != "" ->
+          inc_path = resolve_custom_path(item_path, base_dir, repo_root)
+          sub = do_resolve_json_manifest(inc_path, repo_root, visited, depth)
+          filter_manifest_items(sub, sanitize_patterns(inc_only), sanitize_patterns(exc))
+
+        _ ->
+          []
+      end
+    end)
+  end
+
+  defp resolve_manifest_entries(data, base_dir, repo_root) do
+    data
+    |> manifest_list("entries")
+    |> Enum.flat_map(fn item ->
+      case parse_manifest_item(item) do
+        {item_path, inc_only, exc} when is_binary(item_path) and item_path != "" ->
+          [
+            %{
+              path: resolve_custom_path(item_path, base_dir, repo_root),
+              include_only: sanitize_patterns(inc_only),
+              exclude: sanitize_patterns(exc)
+            }
+          ]
+
+        _ ->
+          []
+      end
+    end)
+  end
+
+  defp manifest_list(data, key) do
+    case Map.get(data, key) do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  defp parse_manifest_item(item) when is_binary(item), do: {item, nil, nil}
+
+  defp parse_manifest_item(%{} = item) do
+    {Map.get(item, "path", ""), Map.get(item, "include_only"), Map.get(item, "exclude")}
+  end
+
+  defp parse_manifest_item(_), do: {"", nil, nil}
 
   defp sanitize_patterns(patterns) when is_list(patterns) do
     Enum.filter(patterns, &is_binary/1)

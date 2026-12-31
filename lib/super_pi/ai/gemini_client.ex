@@ -319,10 +319,9 @@ defmodule SuperPi.AI.GeminiClient do
   defp format_tool_result(output) when is_binary(output), do: output
 
   defp format_tool_result(output) when is_map(output) or is_list(output) do
-    case Jason.encode(output) do
-      {:ok, json} -> json
-      _ -> inspect(output)
-    end
+    output |> JSON.encode!() |> IO.iodata_to_binary()
+  rescue
+    _ -> inspect(output)
   end
 
   defp format_tool_result(output), do: to_string(output)
@@ -337,12 +336,12 @@ defmodule SuperPi.AI.GeminiClient do
         %{type: "text", text: t} ->
           %{"text" => t}
 
-        %{"type" => "image", "source" => src} ->
+        %{"type" => "image", "source" => src} when is_map(src) ->
           media_type = Map.get(src, "media_type") || Map.get(src, :media_type, "image/png")
           data = Map.get(src, "data") || Map.get(src, :data, "")
           %{"inlineData" => %{"mimeType" => media_type, "data" => data}}
 
-        %{type: "image", source: src} ->
+        %{type: "image", source: src} when is_map(src) ->
           media_type = Map.get(src, "media_type") || Map.get(src, :media_type, "image/png")
           data = Map.get(src, "data") || Map.get(src, :data, "")
           %{"inlineData" => %{"mimeType" => media_type, "data" => data}}
@@ -404,23 +403,40 @@ defmodule SuperPi.AI.GeminiClient do
                          maxProperties minLength maxLength pattern minimum maximum default example
                          propertyOrdering required)
 
+  @schema_depth_max 16
+
   @doc false
-  def to_gemini_schema(%{} = schema) do
+  def to_gemini_schema(schema), do: to_gemini_schema(schema, @schema_depth_max)
+
+  defp to_gemini_schema(_schema, depth_remaining) when depth_remaining <= 0 do
+    %{"type" => "OBJECT"}
+  end
+
+  defp to_gemini_schema(%{} = schema, depth_remaining) do
     {type, nullable?} = gemini_type(Map.get(schema, "type"))
+    next_depth = depth_remaining - 1
 
     schema
     |> Map.take(@gemini_schema_keys)
     |> put_present("type", type)
     |> then(&if(nullable?, do: Map.put(&1, "nullable", true), else: &1))
-    |> put_present("properties", map_values(Map.get(schema, "properties"), &to_gemini_schema/1))
-    |> put_present("items", if(is_map(schema["items"]), do: to_gemini_schema(schema["items"])))
+    |> put_present(
+      "properties",
+      map_values(Map.get(schema, "properties"), &to_gemini_schema(&1, next_depth))
+    )
+    |> put_present(
+      "items",
+      if(is_map(schema["items"]), do: to_gemini_schema(schema["items"], next_depth))
+    )
     |> put_present(
       "anyOf",
-      if(is_list(schema["anyOf"]), do: Enum.map(schema["anyOf"], &to_gemini_schema/1))
+      if(is_list(schema["anyOf"]),
+        do: Enum.map(schema["anyOf"], &to_gemini_schema(&1, next_depth))
+      )
     )
   end
 
-  def to_gemini_schema(_other), do: %{"type" => "OBJECT", "properties" => %{}}
+  defp to_gemini_schema(_other, _depth_remaining), do: %{"type" => "OBJECT", "properties" => %{}}
 
   defp gemini_type(type) when is_binary(type), do: {String.upcase(type), false}
 

@@ -65,6 +65,7 @@ defmodule SuperPi.MCP.Manager do
   @clients :super_pi_mcp_clients
   @catalog :super_pi_tool_catalog
   @launch_lock_retries_max 50
+  @scope_servers_max 64
 
   @doc """
   Starts every enabled stdio server that is not running yet and registers its tools.
@@ -78,13 +79,28 @@ defmodule SuperPi.MCP.Manager do
 
     specs = opts |> TranscriptLogger.mcp_specs() |> Enum.sort_by(&elem(&1, 0))
 
-    specs
-    |> Task.async_stream(fn {name, spec} -> start_server(:global, name, spec, timeout) end,
+    stream_opts = [
       max_concurrency: 8,
       timeout: timeout + 2_000,
       on_timeout: :kill_task,
       ordered: true
-    )
+    ]
+
+    start_fn = fn {name, spec} -> start_server(:global, name, spec, timeout) end
+
+    stream =
+      if Process.whereis(SuperPi.ToolTaskSupervisor) do
+        Task.Supervisor.async_stream_nolink(
+          SuperPi.ToolTaskSupervisor,
+          specs,
+          start_fn,
+          stream_opts
+        )
+      else
+        Task.async_stream(specs, start_fn, stream_opts)
+      end
+
+    stream
     |> Enum.zip(specs)
     |> Enum.map(fn
       {{:ok, result}, _spec} ->
@@ -112,8 +128,16 @@ defmodule SuperPi.MCP.Manager do
     ensure_routes!()
     timeout = SuperPi.Config.get(:mcp_startup_timeout_ms, 10_000)
 
+    if length(servers) > @scope_servers_max do
+      Logger.warning(
+        "[MCP] conversation #{inspect(conversation_id)} passed #{length(servers)} servers; capping to #{@scope_servers_max}"
+      )
+    end
+
     results =
-      for %{"name" => name} = server <- servers, is_binary(name), name != "" do
+      for %{"name" => name} = server <- Enum.take(servers, @scope_servers_max),
+          is_binary(name),
+          name != "" do
         start_server(conversation_id, name, acp_spec(server), timeout)
       end
 
@@ -156,7 +180,7 @@ defmodule SuperPi.MCP.Manager do
 
   defp scope_tools(scope) do
     ensure_routes!()
-    for {{^scope, _exposed}, _server, _tool, spec} <- :ets.tab2list(@routes), do: spec
+    :ets.select(@routes, [{{{:"$1", :_}, :_, :_, :"$2"}, [{:==, :"$1", {:const, scope}}], [:"$2"]}])
   end
 
   # ACP lists env and headers as `[{name, value}]`. The configuration file uses a map.
@@ -177,7 +201,9 @@ defmodule SuperPi.MCP.Manager do
   def tool_names(scope \\ :global) do
     ensure_routes!()
 
-    for({{^scope, exposed}, _server, _tool, _spec} <- :ets.tab2list(@routes), do: exposed)
+    :ets.select(@routes, [
+      {{{:"$1", :"$2"}, :_, :_, :_}, [{:==, :"$1", {:const, scope}}], [:"$2"]}
+    ])
     |> Enum.sort()
   end
 
@@ -224,7 +250,8 @@ defmodule SuperPi.MCP.Manager do
     ensure_routes!()
     :ets.match_delete(@routes, {{scope, :_}, :_, :_, :_})
 
-    for {{^scope, _name} = key, pid} <- :ets.tab2list(@clients) do
+    for {key, pid} <-
+          :ets.select(@clients, [{{{:"$1", :_}, :_}, [{:==, :"$1", {:const, scope}}], [:"$_"]}]) do
       :ets.delete(@clients, key)
       terminate(pid)
     end
@@ -240,7 +267,7 @@ defmodule SuperPi.MCP.Manager do
   def stop_all do
     ensure_routes!()
 
-    for {{:global, exposed}, _server, _tool, _spec} <- :ets.tab2list(@routes),
+    for exposed <- :ets.select(@routes, [{{{:global, :"$1"}, :_, :_, :_}, [], [:"$1"]}]),
         do: :ets.delete(@catalog, exposed)
 
     :ets.delete_all_objects(@routes)
@@ -400,9 +427,10 @@ defmodule SuperPi.MCP.Manager do
   defp count_tools(scope, server) do
     ensure_routes!()
 
-    Enum.count(:ets.tab2list(@routes), fn {{s, _exposed}, srv, _tool, _spec} ->
-      s == scope and srv == server
-    end)
+    :ets.select_count(@routes, [
+      {{{:"$1", :_}, :"$2", :_, :_},
+       [{:==, :"$1", {:const, scope}}, {:==, :"$2", {:const, server}}], [true]}
+    ])
   end
 
   defp to_tool_result(result, server, tool) do
@@ -451,7 +479,7 @@ defmodule SuperPi.MCP.Manager do
   def create_tables do
     for table <- [@routes, @clients], :ets.whereis(table) == :undefined do
       try do
-        :ets.new(table, [:named_table, :public, :set])
+        :ets.new(table, [:named_table, :public, :set, read_concurrency: true])
       rescue
         ArgumentError -> :ok
       end

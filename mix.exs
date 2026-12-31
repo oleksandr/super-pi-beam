@@ -100,7 +100,7 @@ defmodule SuperPi.MixProject do
     [
       name: :super_pi,
       licenses: ["MIT"],
-      files: ~w(lib priv/repo .formatter.exs mix.exs README* LICENSE* CHANGELOG*),
+      files: ~w(lib guides priv/repo .formatter.exs mix.exs README* LICENSE* CHANGELOG*),
       links: %{
         "GitHub" => @source_url,
         "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"
@@ -113,7 +113,56 @@ defmodule SuperPi.MixProject do
       main: "readme",
       source_ref: "v#{@version}",
       source_url: @source_url,
-      extras: ["README.md", "CHANGELOG.md"]
+      extras: [
+        "README.md": [title: "Overview"],
+        "guides/interfaces.md": [title: "Interfaces & Protocols"],
+        "guides/harnesses-and-plugins.md": [title: "Harnesses, Plugins & Capabilities"],
+        "guides/configuration-and-security.md": [title: "Configuration, Providers & Security"],
+        "guides/deployment-and-operations.md": [title: "Deployment, Clustering & Operations"],
+        "CHANGELOG.md": [title: "Changelog"]
+      ],
+      groups_for_extras: [
+        Guides: ~r/guides\/.*/
+      ],
+      groups_for_modules: [
+        "Core Runtime & State Machine": [
+          SuperPi.Application,
+          SuperPi.Conversation.Machine,
+          SuperPi.Conversation.Locator,
+          SuperPi.Conversation.Placement,
+          SuperPi.Conversation.RegistryWatch,
+          SuperPi.Cluster,
+          SuperPi.Drain,
+          SuperPi.Config,
+          SuperPi.Auth,
+          SuperPi.Clock,
+          SuperPi.Id,
+          SuperPi.Telemetry
+        ],
+        "Durable Storage & Context": [
+          SuperPi.Repo,
+          SuperPi.Durable.Storage,
+          SuperPi.Durable.Doc,
+          SuperPi.Durable.DocCache,
+          SuperPi.Durable.DeferredFlusher,
+          SuperPi.Durable.Context,
+          SuperPi.Durable.TaskEngine,
+          SuperPi.Durable.Submissions,
+          SuperPi.Durable.Lease,
+          SuperPi.Durable.Invariants,
+          SuperPi.Compaction,
+          SuperPi.Artifacts,
+          SuperPi.CodeMode.Journal
+        ],
+        "AI Providers & Streaming": ~r/^SuperPi\.AI/,
+        "Interfaces & Events": ~r/^SuperPi\.(Gateway|RPC|ACP|MCP|Event|UI|TUI)/,
+        "Execution, Sandboxing & Tools":
+          ~r/^SuperPi\.(Env|Command|Tools|BuiltinTools|PluginTools|Workspace|GitInspection|ExecutionMode|SessionModes)/,
+        "Harnesses, Extensions & Plugins":
+          ~r/^SuperPi\.(Harness|Extension|Plugins|Discovery|Workflow|Triggers|CLI)/,
+        "Web, Memory, Scheduling & Workers": ~r/^SuperPi\.(Web|Memory|Schedule|Workers)/,
+        "Testing Kit": ~r/^SuperPi\.Testing/
+      ]
     ]
   end
 

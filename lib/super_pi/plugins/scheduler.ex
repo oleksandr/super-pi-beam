@@ -59,82 +59,91 @@ defmodule SuperPi.Plugins.Scheduler do
 
   @doc "The tool specs for the given options."
   def tool_specs(opts \\ []) do
-    webhooks? = opt(opts, :allow_webhooks, false) == true
+    [create_tool_spec(opts), list_tool_spec(), cancel_tool_spec()]
+  end
 
-    trigger =
-      if webhooks?,
-        do: %{
-          "trigger" => %{
-            "type" => "string",
-            "enum" => ["cron", "webhook"],
-            "description" =>
-              "'cron' (default) fires on a schedule. 'webhook' fires when a third party POSTs to the returned URL; omit `cron`. The body is added to the prompt, or put {{payload}} in the prompt to place it."
-          }
-        },
-        else: %{}
+  defp create_tool_spec(opts) do
+    %{
+      "name" => "schedule_create",
+      "effects" => ["state_write"],
+      "description" =>
+        "Run a prompt later or repeatedly, with nobody watching. `cron` is a five-field expression (minute hour day-of-month month day-of-week) or @daily, @hourly, @weekly. " <>
+          "Fires are at least #{opt(opts, :min_interval_minutes, 5)} minutes apart. Each run is a separate unattended turn, so write a prompt that stands alone. " <>
+          "Modes: 'fork' (default) runs on a branch of this conversation and keeps this transcript clean, 'append' adds the turn here, 'fresh' starts an empty conversation (cheapest). " <>
+          "A run that fails three times in a row pauses the schedule. A scheduled run cannot create schedules.",
+      "parameters" => %{
+        "type" => "object",
+        "properties" => Map.merge(create_tool_properties(opts), webhook_trigger_property(opts)),
+        "required" => ["prompt"]
+      }
+    }
+  end
 
-    [
-      %{
-        "name" => "schedule_create",
-        "effects" => ["state_write"],
-        "description" =>
-          "Run a prompt later or repeatedly, with nobody watching. `cron` is a five-field expression (minute hour day-of-month month day-of-week) or @daily, @hourly, @weekly. " <>
-            "Fires are at least #{opt(opts, :min_interval_minutes, 5)} minutes apart. Each run is a separate unattended turn, so write a prompt that stands alone. " <>
-            "Modes: 'fork' (default) runs on a branch of this conversation and keeps this transcript clean, 'append' adds the turn here, 'fresh' starts an empty conversation (cheapest). " <>
-            "A run that fails three times in a row pauses the schedule. A scheduled run cannot create schedules.",
-        "parameters" => %{
-          "type" => "object",
-          "properties" =>
-            Map.merge(
-              %{
-                "prompt" => %{"type" => "string", "description" => "What to do on each run."},
-                "cron" => %{
-                  "type" => "string",
-                  "description" => "Cron expression, for example '0 7 * * 1-5' (weekdays at 07:00)."
-                },
-                "timezone" => %{
-                  "type" => "string",
-                  "description" =>
-                    "IANA zone for `cron`, for example 'Europe/London'. Default #{opt(opts, :timezone, "Etc/UTC")}."
-                },
-                "mode" => %{
-                  "type" => "string",
-                  "enum" => SuperPi.Durable.Schemas.Schedule.modes(),
-                  "description" => "Where a run happens. Default 'fork'."
-                },
-                "catch_up" => %{
-                  "type" => "boolean",
-                  "description" =>
-                    "Run once after downtime for fires that were missed. Default false: a late run is skipped or cancelled, not delivered stale."
-                },
-                "name" => %{"type" => "string", "description" => "Short label."}
-              },
-              trigger
-            ),
-          "required" => ["prompt"]
-        }
+  defp create_tool_properties(opts) do
+    %{
+      "prompt" => %{"type" => "string", "description" => "What to do on each run."},
+      "cron" => %{
+        "type" => "string",
+        "description" => "Cron expression, for example '0 7 * * 1-5' (weekdays at 07:00)."
       },
-      %{
-        "name" => "schedule_list",
-        "effects" => ["read"],
+      "timezone" => %{
+        "type" => "string",
         "description" =>
-          "List the schedules of this conversation with status, next fire and failures.",
-        "parameters" => %{"type" => "object", "properties" => %{}}
+          "IANA zone for `cron`, for example 'Europe/London'. Default #{opt(opts, :timezone, "Etc/UTC")}."
       },
-      %{
-        "name" => "schedule_cancel",
-        "effects" => ["state_write"],
+      "mode" => %{
+        "type" => "string",
+        "enum" => SuperPi.Durable.Schemas.Schedule.modes(),
+        "description" => "Where a run happens. Default 'fork'."
+      },
+      "catch_up" => %{
+        "type" => "boolean",
         "description" =>
-          "Cancel a schedule of this conversation by id. A run that already started finishes.",
-        "parameters" => %{
-          "type" => "object",
-          "properties" => %{
-            "id" => %{"type" => "integer", "description" => "Schedule id from schedule_list."}
-          },
-          "required" => ["id"]
+          "Run once after downtime for fires that were missed. Default false: a late run is skipped or cancelled, not delivered stale."
+      },
+      "name" => %{"type" => "string", "description" => "Short label."}
+    }
+  end
+
+  defp webhook_trigger_property(opts) do
+    if opt(opts, :allow_webhooks, false) == true do
+      %{
+        "trigger" => %{
+          "type" => "string",
+          "enum" => ["cron", "webhook"],
+          "description" =>
+            "'cron' (default) fires on a schedule. 'webhook' fires when a third party POSTs to the returned URL; omit `cron`. The body is added to the prompt, or put {{payload}} in the prompt to place it."
         }
       }
-    ]
+    else
+      %{}
+    end
+  end
+
+  defp list_tool_spec do
+    %{
+      "name" => "schedule_list",
+      "effects" => ["read"],
+      "description" =>
+        "List the schedules of this conversation with status, next fire and failures.",
+      "parameters" => %{"type" => "object", "properties" => %{}}
+    }
+  end
+
+  defp cancel_tool_spec do
+    %{
+      "name" => "schedule_cancel",
+      "effects" => ["state_write"],
+      "description" =>
+        "Cancel a schedule of this conversation by id. A run that already started finishes.",
+      "parameters" => %{
+        "type" => "object",
+        "properties" => %{
+          "id" => %{"type" => "integer", "description" => "Schedule id from schedule_list."}
+        },
+        "required" => ["id"]
+      }
+    }
   end
 
   @impl true

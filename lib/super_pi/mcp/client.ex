@@ -22,6 +22,8 @@ defmodule SuperPi.MCP.Client do
 
   @tool_pages_max 100
   @tools_max 5_000
+  @pending_requests_max 256
+  @waiters_max 256
 
   @enforce_keys [:name, :transport, :tstate]
   defstruct [
@@ -102,8 +104,13 @@ defmodule SuperPi.MCP.Client do
   def handle_call(:await_ready, _from, %{status: {:failed, reason}} = state),
     do: {:reply, {:error, reason}, state}
 
-  def handle_call(:await_ready, from, state),
-    do: {:noreply, %{state | waiters: [from | state.waiters]}}
+  def handle_call(:await_ready, from, state) do
+    if length(state.waiters) < @waiters_max do
+      {:noreply, %{state | waiters: [from | state.waiters]}}
+    else
+      {:reply, {:error, :too_many_waiters}, state}
+    end
+  end
 
   def handle_call(:tools, _from, state), do: {:reply, state.tools, state}
 
@@ -113,17 +120,21 @@ defmodule SuperPi.MCP.Client do
   end
 
   def handle_call({:call_tool, tool, args, timeout}, from, state) do
-    params = %{"name" => tool, "arguments" => args}
-    state = send_request(state, "tools/call", params, {:call, from})
-    id = state.next_id - 1
-    Clock.send_after(self(), {:call_timeout, id}, timeout)
-    {:noreply, state}
+    if map_size(state.pending) < @pending_requests_max do
+      id = state.next_id
+      timer_ref = Clock.send_after(self(), {:call_timeout, id}, timeout)
+      params = %{"name" => tool, "arguments" => args}
+      state = send_request(state, "tools/call", params, {:call, from, timer_ref})
+      {:noreply, state}
+    else
+      {:reply, {:error, :too_many_pending_requests}, state}
+    end
   end
 
   @impl true
   def handle_info({:call_timeout, id}, state) do
     case Map.pop(state.pending, id) do
-      {{:call, from}, pending} ->
+      {{:call, from, _timer_ref}, pending} ->
         GenServer.reply(from, {:error, :timeout})
         {:noreply, %{state | pending: pending}}
 
@@ -191,6 +202,10 @@ defmodule SuperPi.MCP.Client do
       {nil, _} ->
         state
 
+      {{:call, from, timer_ref}, pending} ->
+        Process.cancel_timer(timer_ref)
+        dispatch_response({:call, from}, message, %{state | pending: pending})
+
       {kind, pending} ->
         dispatch_response(kind, message, %{state | pending: pending})
     end
@@ -242,6 +257,15 @@ defmodule SuperPi.MCP.Client do
     state
   end
 
+  defp dispatch_response({:call, from}, message, state) do
+    GenServer.reply(from, {:error, {:malformed_response, message}})
+    state
+  end
+
+  defp dispatch_response(kind, message, state) when kind in [:initialize, :list_tools] do
+    fail_all(state, {:malformed_response, message})
+  end
+
   defp dispatch_response(_kind, _message, state), do: state
 
   defp ready(state) do
@@ -253,8 +277,12 @@ defmodule SuperPi.MCP.Client do
     Enum.each(state.waiters, &GenServer.reply(&1, {:error, reason}))
 
     Enum.each(state.pending, fn
-      {_id, {:call, from}} -> GenServer.reply(from, {:error, reason})
-      _ -> :ok
+      {_id, {:call, from, timer_ref}} ->
+        Process.cancel_timer(timer_ref)
+        GenServer.reply(from, {:error, reason})
+
+      _ ->
+        :ok
     end)
 
     %{state | status: {:failed, reason}, waiters: [], pending: %{}}

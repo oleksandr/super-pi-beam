@@ -102,6 +102,7 @@ defmodule SuperPi.Web.Search do
     case mod.search(query, max_results, opts) do
       {:ok, results} when is_list(results) -> {:ok, Enum.take(results, max_results)}
       {:error, reason} -> {:error, to_string(reason)}
+      other -> {:error, "Unexpected search provider response: #{inspect(other)}"}
     end
   rescue
     e -> {:error, Exception.message(e)}

@@ -10,10 +10,13 @@ defmodule SuperPi.Durable.Context do
   4. Apply non-destructive `ContextEdit` operations (`omit` and `replace`) in entry order.
   """
 
+  require Logger
   import Ecto.Query
   alias SuperPi.Repo
   alias SuperPi.Durable.Storage
   alias SuperPi.Durable.Schemas.{Conversation, Entry}
+
+  @ancestry_depth_max 128
 
   @type derived_context :: %{
           conversation_id: integer(),
@@ -189,18 +192,46 @@ defmodule SuperPi.Durable.Context do
     end
   end
 
-  defp build_ancestry_chain(conv_id, cutoff_entry_id, acc) do
-    case Repo.get(Conversation, conv_id) do
-      nil ->
-        acc
+  defp build_ancestry_chain(
+         conv_id,
+         cutoff_entry_id,
+         acc,
+         visited \\ MapSet.new(),
+         remaining \\ @ancestry_depth_max
+       )
 
-      %Conversation{parent_conversation_id: nil} ->
-        [{conv_id, nil, cutoff_entry_id} | acc]
+  defp build_ancestry_chain(conv_id, _cutoff_entry_id, acc, _visited, remaining)
+       when remaining <= 0 do
+    Logger.warning(
+      "build_ancestry_chain reached max depth #{@ancestry_depth_max} at conversation #{inspect(conv_id)}"
+    )
 
-      %Conversation{parent_conversation_id: parent_id, parent_entry_id: parent_entry_id} ->
-        build_ancestry_chain(parent_id, parent_entry_id, [
-          {conv_id, parent_id, cutoff_entry_id} | acc
-        ])
+    acc
+  end
+
+  defp build_ancestry_chain(conv_id, cutoff_entry_id, acc, visited, remaining) do
+    if MapSet.member?(visited, conv_id) do
+      Logger.warning("build_ancestry_chain detected cycle at conversation #{inspect(conv_id)}")
+      acc
+    else
+      visited = MapSet.put(visited, conv_id)
+
+      case Repo.get(Conversation, conv_id) do
+        nil ->
+          acc
+
+        %Conversation{parent_conversation_id: nil} ->
+          [{conv_id, nil, cutoff_entry_id} | acc]
+
+        %Conversation{parent_conversation_id: parent_id, parent_entry_id: parent_entry_id} ->
+          build_ancestry_chain(
+            parent_id,
+            parent_entry_id,
+            [{conv_id, parent_id, cutoff_entry_id} | acc],
+            visited,
+            remaining - 1
+          )
+      end
     end
   end
 

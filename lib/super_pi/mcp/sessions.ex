@@ -24,7 +24,13 @@ defmodule SuperPi.MCP.Sessions do
   def create_table do
     if :ets.whereis(@table) == :undefined do
       try do
-        :ets.new(@table, [:named_table, :public, :set])
+        :ets.new(@table, [
+          :named_table,
+          :public,
+          :set,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
       rescue
         ArgumentError -> :ok
       end
@@ -37,9 +43,13 @@ defmodule SuperPi.MCP.Sessions do
   @spec create(map()) :: {:ok, String.t()} | {:error, :full}
   def create(state) when is_map(state) do
     create_table()
-    prune()
+    max = SuperPi.Config.get(:mcp_max_sessions, @default_max)
 
-    if :ets.info(@table, :size) >= SuperPi.Config.get(:mcp_max_sessions, @default_max) do
+    if :ets.info(@table, :size) >= max do
+      prune()
+    end
+
+    if :ets.info(@table, :size) >= max do
       {:error, :full}
     else
       id = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)

@@ -180,7 +180,7 @@ defmodule SuperPi.AI.Providers.Anthropic do
       %{"type" => "text", "text" => t} when is_binary(t) and t != "" ->
         [%{"type" => "text", "text" => t}]
 
-      %{"type" => "image", "source" => src} ->
+      %{"type" => "image", "source" => src} when is_map(src) ->
         [
           %{
             "type" => "image",

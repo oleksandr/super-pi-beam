@@ -21,6 +21,8 @@ defmodule SuperPi.CLI do
 
   # `--agent` values of earlier releases and the harness each one selects.
   @agent_aliases %{"self" => "super-pi-code", "research" => "super-pi-planner"}
+  @chat_turn_timeout_ms 1_800_000
+  @ask_attempts_max 20
 
   @switches [
     add_dir: :keep,
@@ -208,75 +210,8 @@ defmodule SuperPi.CLI do
   """
   def run(argv, opts \\ []) when is_list(argv) do
     case parse_args(argv) do
-      {:subcommand, "help", _rest, _flags} ->
-        {0, help_text()}
-
-      {:subcommand, sub, rest, flags} when sub in ["agent", "agents"] ->
-        # Deprecated: agent profiles are harnesses now.
-        run(["harnesses" | rest], Keyword.put(opts, :flags, flags))
-
-      {:subcommand, "models", _rest, _flags} ->
-        out =
-          SuperPi.AI.Providers.catalog()
-          |> Enum.map(fn m ->
-            note = if m["available"], do: "", else: "  [#{m["provider"]}: not configured]"
-            String.pad_trailing(m["id"], 26) <> m["label"] <> note
-          end)
-          |> Enum.join("\n")
-
-        {0, out}
-
-      {:subcommand, sub, _rest, _flags} when sub in ["harness", "harnesses"] ->
-        harnesses = Harness.list()
-
-        id_w =
-          harnesses
-          |> Enum.map(&String.length(&1.id()))
-          |> Enum.max(fn -> 0 end)
-          |> max(10)
-          |> Kernel.+(2)
-
-        name_w =
-          harnesses
-          |> Enum.map(&String.length(&1.name()))
-          |> Enum.max(fn -> 0 end)
-          |> max(4)
-          |> Kernel.+(2)
-
-        header =
-          String.pad_trailing("HARNESS ID", id_w) <>
-            String.pad_trailing("NAME", name_w) <> "DESCRIPTION"
-
-        sep = String.duplicate("-", String.length(header) + 20)
-
-        rows =
-          Enum.map(harnesses, fn mod ->
-            String.pad_trailing(mod.id(), id_w) <>
-              String.pad_trailing(mod.name(), name_w) <> mod.description()
-          end)
-
-        {0, Enum.join([header, sep | rows], "\n")}
-
-      {:subcommand, "mcp", rest, _flags} ->
-        run_mcp_subcommand(rest, opts)
-
-      {:subcommand, sub, rest, flags} when sub in ["plugin", "plugins"] ->
-        run_plugin_subcommand(rest, flags, opts)
-
-      {:subcommand, "remote-control", rest, _flags} ->
-        run_remote_control_subcommand(rest)
-
-      {:subcommand, "run", rest, flags} ->
-        case Enum.join(rest, " ") do
-          "" -> execute_session(%{flags | print: read_stdin_prompt(opts)}, [], opts)
-          prompt -> execute_session(%{flags | print: prompt}, [], opts)
-        end
-
-      {:subcommand, "chat", _rest, flags} ->
-        execute_session(flags, [], Keyword.put(opts, :chat, true))
-
-      {:subcommand, "changelog", _rest, _flags} ->
-        {0, "Super-Pi-BEAM v0.3.0 (OTP 28 / Elixir 1.20)"}
+      {:subcommand, sub, rest, flags} ->
+        dispatch_subcommand(sub, rest, flags, opts)
 
       {:run, %{help: true}, _pos} ->
         {0, help_text()}
@@ -284,6 +219,76 @@ defmodule SuperPi.CLI do
       {:run, flags, positional} ->
         execute_session(flags, positional, opts)
     end
+  end
+
+  defp dispatch_subcommand("help", _rest, _flags, _opts), do: {0, help_text()}
+
+  defp dispatch_subcommand(sub, rest, flags, opts) when sub in ["agent", "agents"] do
+    # Deprecated: agent profiles are harnesses now.
+    run(["harnesses" | rest], Keyword.put(opts, :flags, flags))
+  end
+
+  defp dispatch_subcommand("models", _rest, _flags, _opts), do: {0, format_models_catalog()}
+
+  defp dispatch_subcommand(sub, _rest, _flags, _opts) when sub in ["harness", "harnesses"],
+    do: {0, format_harnesses_table()}
+
+  defp dispatch_subcommand("mcp", rest, _flags, opts), do: run_mcp_subcommand(rest, opts)
+
+  defp dispatch_subcommand(sub, rest, flags, opts) when sub in ["plugin", "plugins"],
+    do: run_plugin_subcommand(rest, flags, opts)
+
+  defp dispatch_subcommand("remote-control", rest, _flags, _opts),
+    do: run_remote_control_subcommand(rest)
+
+  defp dispatch_subcommand("run", rest, flags, opts) do
+    case Enum.join(rest, " ") do
+      "" -> execute_session(%{flags | print: read_stdin_prompt(opts)}, [], opts)
+      prompt -> execute_session(%{flags | print: prompt}, [], opts)
+    end
+  end
+
+  defp dispatch_subcommand("chat", _rest, flags, opts),
+    do: execute_session(flags, [], Keyword.put(opts, :chat, true))
+
+  defp dispatch_subcommand("changelog", _rest, _flags, _opts),
+    do: {0, "Super-Pi-BEAM v0.3.0 (OTP 28 / Elixir 1.20)"}
+
+  defp format_models_catalog do
+    SuperPi.AI.Providers.catalog()
+    |> Enum.map(fn m ->
+      note = if m["available"], do: "", else: "  [#{m["provider"]}: not configured]"
+      String.pad_trailing(m["id"], 26) <> m["label"] <> note
+    end)
+    |> Enum.join("\n")
+  end
+
+  defp format_harnesses_table do
+    harnesses = Harness.list()
+    id_w = max_col_width(harnesses, & &1.id(), 10)
+    name_w = max_col_width(harnesses, & &1.name(), 4)
+
+    header =
+      String.pad_trailing("HARNESS ID", id_w) <>
+        String.pad_trailing("NAME", name_w) <> "DESCRIPTION"
+
+    sep = String.duplicate("-", String.length(header) + 20)
+
+    rows =
+      Enum.map(harnesses, fn mod ->
+        String.pad_trailing(mod.id(), id_w) <>
+          String.pad_trailing(mod.name(), name_w) <> mod.description()
+      end)
+
+    Enum.join([header, sep | rows], "\n")
+  end
+
+  defp max_col_width(items, fun, floor_w) do
+    items
+    |> Enum.map(&(&1 |> fun.() |> String.length()))
+    |> Enum.max(fn -> 0 end)
+    |> max(floor_w)
+    |> Kernel.+(2)
   end
 
   # --- Session Execution ---
@@ -542,7 +547,8 @@ defmodule SuperPi.CLI do
   # Runs one turn and prints text deltas as they arrive. Falls back to the final
   # message when the provider streamed nothing.
   defp chat_turn(conv_id, pid, text, flags, app_dir, read, write) do
-    task = Task.async(fn -> Machine.submit(pid, text, timeout: :infinity) end)
+    timeout_ms = chat_turn_timeout_ms()
+    task = Task.async(fn -> Machine.submit(pid, text, timeout: timeout_ms) end)
     {result, streamed?} = await_turn(task, conv_id, read, write, false)
 
     case result do
@@ -656,7 +662,15 @@ defmodule SuperPi.CLI do
     SuperPi.UI.Broker.respond(request_id, choice)
   end
 
-  defp ask_one(q, read, write) do
+  defp chat_turn_timeout_ms do
+    SuperPi.Config.get(:cli_chat_turn_timeout_ms, @chat_turn_timeout_ms)
+  end
+
+  defp ask_one(q, read, write, attempts_remaining \\ @ask_attempts_max)
+
+  defp ask_one(_q, _read, _write, attempts_remaining) when attempts_remaining <= 0, do: :eof
+
+  defp ask_one(q, read, write, attempts_remaining) do
     options = List.wrap(q["options"])
     multi? = q["is_multi_select"] == true
 
@@ -673,7 +687,7 @@ defmodule SuperPi.CLI do
 
       line ->
         case parse_choice(String.trim(line), options, multi?) do
-          nil -> ask_one(q, read, write)
+          nil -> ask_one(q, read, write, attempts_remaining - 1)
           selected -> {:ok, selected}
         end
     end
