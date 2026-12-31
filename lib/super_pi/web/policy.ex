@@ -87,24 +87,8 @@ defmodule SuperPi.Web.Policy do
   A malformed tuple counts as reserved.
   """
   @spec reserved?(term()) :: boolean()
-  def reserved?({a, b, c, d}) when a in 0..255 and b in 0..255 and c in 0..255 and d in 0..255 do
-    cond do
-      a == 0 -> true
-      a == 10 -> true
-      a == 100 and b in 64..127 -> true
-      a == 127 -> true
-      a == 169 and b == 254 -> true
-      a == 172 and b in 16..31 -> true
-      a == 192 and b == 0 and c in [0, 2] -> true
-      a == 192 and b == 88 and c == 99 -> true
-      a == 192 and b == 168 -> true
-      a == 198 and b in 18..19 -> true
-      a == 198 and b == 51 and c == 100 -> true
-      a == 203 and b == 0 and c == 113 -> true
-      a >= 224 -> true
-      true -> false
-    end
-  end
+  def reserved?({a, b, c, d}) when a in 0..255 and b in 0..255 and c in 0..255 and d in 0..255,
+    do: reserved_ipv4?(a, b, c)
 
   def reserved?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}) when hi in 0..0xFFFF and lo in 0..0xFFFF,
     do: reserved?(embedded(hi, lo))
@@ -115,21 +99,29 @@ defmodule SuperPi.Web.Policy do
   def reserved?({0x2002, hi, lo, _, _, _, _, _}) when hi in 0..0xFFFF and lo in 0..0xFFFF,
     do: reserved?(embedded(hi, lo))
 
-  def reserved?({w1, w2, _, _, _, _, _, _}) when w1 in 0..0xFFFF and w2 in 0..0xFFFF do
-    cond do
-      # 2001::/23: IETF protocol assignments, including Teredo (2001::/32) and ORCHID.
-      w1 == 0x2001 and w2 < 0x200 -> true
-      # 2001:db8::/32 documentation.
-      w1 == 0x2001 and w2 == 0xDB8 -> true
-      # 3fff::/20 documentation.
-      w1 == 0x3FFF and w2 < 0x1000 -> true
-      # Global unicast is 2000::/3. Everything else is reserved, ULA and link-local included.
-      w1 in 0x2000..0x3FFF -> false
-      true -> true
-    end
-  end
+  def reserved?({w1, w2, _, _, _, _, _, _}) when w1 in 0..0xFFFF and w2 in 0..0xFFFF,
+    do: reserved_ipv6?(w1, w2)
 
   def reserved?(_), do: true
+
+  defp reserved_ipv4?(a, _b, _c) when a in [0, 10, 127] or a >= 224, do: true
+  defp reserved_ipv4?(100, b, _c) when b in 64..127, do: true
+  defp reserved_ipv4?(169, 254, _c), do: true
+  defp reserved_ipv4?(172, b, _c) when b in 16..31, do: true
+  defp reserved_ipv4?(192, 0, c) when c in [0, 2], do: true
+  defp reserved_ipv4?(192, 88, 99), do: true
+  defp reserved_ipv4?(192, 168, _c), do: true
+  defp reserved_ipv4?(198, b, _c) when b in 18..19, do: true
+  defp reserved_ipv4?(198, 51, 100), do: true
+  defp reserved_ipv4?(203, 0, 113), do: true
+  defp reserved_ipv4?(_a, _b, _c), do: false
+
+  # 2001::/23 (IETF protocol assignments), 2001:db8::/32 & 3fff::/20 (docs).
+  # Global unicast is 2000::/3; everything else (ULA, link-local) is reserved.
+  defp reserved_ipv6?(0x2001, w2) when w2 < 0x200 or w2 == 0xDB8, do: true
+  defp reserved_ipv6?(0x3FFF, w2) when w2 < 0x1000, do: true
+  defp reserved_ipv6?(w1, _w2) when w1 in 0x2000..0x3FFF, do: false
+  defp reserved_ipv6?(_w1, _w2), do: true
 
   @doc "Resolves a `Location` value against the URL it came from. Never raises."
   @spec redirect_url(URI.t(), term()) :: {:ok, String.t()} | {:error, {:refused, String.t()}}

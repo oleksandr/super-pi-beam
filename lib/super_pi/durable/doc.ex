@@ -93,31 +93,41 @@ defmodule SuperPi.Durable.Doc do
       )
 
     doc =
-      case find_active_doc(scope_kind, scope_id, kind, key) do
-        nil ->
-          %Document{}
-          |> Document.changeset(%{
-            kind: kind,
-            key: key,
-            scope_kind: scope_kind,
-            scope_id: scope_id,
-            history_policy: history_policy,
-            fork_policy: fork_policy,
-            created_seq: seq
-          })
-          |> Repo.insert!()
+      find_or_create_doc!(scope_kind, scope_id, kind, key, history_policy, fork_policy, seq)
 
-        existing ->
-          existing
-      end
+    insert_revision!(doc, new_value, seq, checkpoint_every)
+    if doc.history_policy == "latest", do: prune_latest_revisions!(doc.id)
+    record_tx_cache({scope_kind, scope_id, kind, key}, new_value, seq)
+    {:ok, new_value}
+  end
 
+  defp find_or_create_doc!(scope_kind, scope_id, kind, key, history_policy, fork_policy, seq) do
+    case find_active_doc(scope_kind, scope_id, kind, key) do
+      nil ->
+        %Document{}
+        |> Document.changeset(%{
+          kind: kind,
+          key: key,
+          scope_kind: scope_kind,
+          scope_id: scope_id,
+          history_policy: history_policy,
+          fork_policy: fork_policy,
+          created_seq: seq
+        })
+        |> Repo.insert!()
+
+      existing ->
+        existing
+    end
+  end
+
+  defp insert_revision!(doc, new_value, seq, checkpoint_every) do
     {is_base, ops} =
       if doc.history_policy == "latest" do
         {true, []}
       else
         {prev_value, deltas_since_base} = reconstruct_doc_value(doc.id, nil)
-        is_first = prev_value == nil
-        base? = is_first or deltas_since_base + 1 >= checkpoint_every
+        base? = prev_value == nil or deltas_since_base + 1 >= checkpoint_every
         {base?, if(base?, do: [], else: compute_ops(prev_value, new_value))}
       end
 
@@ -131,28 +141,25 @@ defmodule SuperPi.Durable.Doc do
       ops: %{"ops" => ops}
     })
     |> Repo.insert!()
+  end
 
-    if doc.history_policy == "latest" do
-      rev_ids =
-        Repo.all(
-          from(r in DocumentRevision,
-            where: r.document_id == ^doc.id,
-            order_by: [desc: r.seq],
-            select: r.id
-          )
+  defp prune_latest_revisions!(doc_id) do
+    rev_ids =
+      Repo.all(
+        from(r in DocumentRevision,
+          where: r.document_id == ^doc_id,
+          order_by: [desc: r.seq],
+          select: r.id
         )
+      )
 
-      case Enum.drop(rev_ids, 2) do
-        [] ->
-          :ok
-
-        old_ids ->
-          Repo.delete_all(from(r in DocumentRevision, where: r.id in ^old_ids))
-      end
+    case Enum.drop(rev_ids, 2) do
+      [] -> :ok
+      old_ids -> Repo.delete_all(from(r in DocumentRevision, where: r.id in ^old_ids))
     end
+  end
 
-    cache_key = {scope_kind, scope_id, kind, key}
-
+  defp record_tx_cache(cache_key, new_value, seq) do
     if keys = Process.get(:super_pi_tx_doc_keys) do
       Process.put(:super_pi_tx_doc_keys, [cache_key | keys])
     end
@@ -164,8 +171,6 @@ defmodule SuperPi.Durable.Doc do
       nil ->
         cache_put(cache_key, new_value, seq)
     end
-
-    {:ok, new_value}
   end
 
   @doc """

@@ -329,76 +329,121 @@ defmodule SuperPi.Plugins.Permissions do
 
   defp evaluate_policy(tool_name, args, agent_cfg, settings, policy) do
     agent_cfg = ExecutionMode.enforce_policy(agent_cfg)
-    skip_perms? = Map.get(agent_cfg, "dangerouslySkipPermissions", false) == true
     raw_mode = Map.get(agent_cfg, "executionMode", "auto")
-    mode = raw_mode |> to_string() |> String.trim() |> String.downcase()
-    effects = SuperPi.Tools.effects(tool_name, agent_cfg)
 
-    args = if policy[:command], do: Map.put(args, "command", policy.command), else: args
-    command? = tool_name in @command_tools or is_binary(policy[:command])
-    tool_policy = check_tool_policy(tool_name, agent_cfg)
+    eval = %{
+      tool_name: tool_name,
+      args: if(policy[:command], do: Map.put(args, "command", policy.command), else: args),
+      agent_cfg: agent_cfg,
+      settings: settings,
+      policy: policy,
+      raw_mode: raw_mode,
+      mode: raw_mode |> to_string() |> String.trim() |> String.downcase(),
+      effects: SuperPi.Tools.effects(tool_name, agent_cfg),
+      skip_perms?: Map.get(agent_cfg, "dangerouslySkipPermissions", false) == true,
+      command?: tool_name in @command_tools or is_binary(policy[:command])
+    }
+
+    with :continue <- check_tool_and_admin(eval),
+         :continue <- check_mode_and_deny(eval),
+         :continue <- check_workspace_and_network(eval) do
+      resolve_execution_permission(eval)
+    end
+  end
+
+  defp check_tool_and_admin(eval) do
+    tool_policy = check_tool_policy(eval.tool_name, eval.agent_cfg)
 
     cond do
       tool_policy != :allow ->
         tool_policy
 
-      tool_name in permission_list(settings, "denyTools") ->
-        {:block, "Tool `#{tool_name}` is blocked by `permissions.denyTools`."}
+      eval.tool_name in permission_list(eval.settings, "denyTools") ->
+        {:block, "Tool `#{eval.tool_name}` is blocked by `permissions.denyTools`."}
 
       # `PluginTools.declare/2` already limits these tools to `state_write`; check it again here.
-      policy[:administrative] == true and effects == ["state_write"] ->
+      eval.policy[:administrative] == true and eval.effects == ["state_write"] ->
         :allow
 
-      skip_perms? ->
+      eval.skip_perms? ->
         :allow
 
-      mode not in ["auto", "accept-edits", "plan"] ->
-        {:block, "Execution mode `#{raw_mode}` is not recognized or not permitted."}
+      true ->
+        :continue
+    end
+  end
 
-      command? and command_denied?(args, settings) ->
+  defp check_mode_and_deny(eval) do
+    cond do
+      eval.mode not in ["auto", "accept-edits", "plan"] ->
+        {:block, "Execution mode `#{eval.raw_mode}` is not recognized or not permitted."}
+
+      eval.command? and command_denied?(eval.args, eval.settings) ->
         {:block, "Command is blocked by `permissions.deny`."}
 
-      mode == "plan" and not plan_allowed?(tool_name, effects, settings, args) ->
-        {:block, "Tool `#{tool_name}` is blocked in `--mode plan` (read-only planning mode)."}
+      eval.mode == "plan" and
+          not plan_allowed?(eval.tool_name, eval.effects, eval.settings, eval.args) ->
+        {:block, "Tool `#{eval.tool_name}` is blocked in `--mode plan` (read-only planning mode)."}
 
-      not Enum.all?(policy[:paths] || [], &path_in_workspace?(&1, agent_cfg, settings)) or
-          not allowed_by_workspace_boundary?(tool_name, args, agent_cfg, settings) ->
+      true ->
+        :continue
+    end
+  end
+
+  defp check_workspace_and_network(eval) do
+    paths_ok? =
+      Enum.all?(eval.policy[:paths] || [], &path_in_workspace?(&1, eval.agent_cfg, eval.settings))
+
+    boundary_ok? =
+      allowed_by_workspace_boundary?(eval.tool_name, eval.args, eval.agent_cfg, eval.settings)
+
+    cond do
+      not paths_ok? or not boundary_ok? ->
         {:block,
          "Path access outside trusted workspaces is disabled (`allowNonWorkspaceAccess: false`). Request folder access if the harness supports it, or open it as a session workspace."}
 
-      network_denied?(effects, args, settings) ->
+      network_denied?(eval.effects, eval.args, eval.settings) ->
         {:block,
-         "Network access is blocked by the `network` policy (`#{network_policy(settings)}`)."}
+         "Network access is blocked by the `network` policy (`#{network_policy(eval.settings)}`)."}
 
-      tool_name in @read_only_tools ->
+      true ->
+        :continue
+    end
+  end
+
+  defp resolve_execution_permission(eval) do
+    cond do
+      eval.tool_name in @read_only_tools ->
         :allow
 
-      tool_name in @edit_tools and mode in ["auto", "accept-edits"] ->
+      eval.tool_name in @edit_tools and eval.mode in ["auto", "accept-edits"] ->
         :allow
 
-      command? ->
-        cmd_str = command_string(args)
+      eval.command? ->
+        resolve_command_permission(eval)
 
-        if mode == "auto" or approved_command?(args, settings, policy) do
-          :allow
-        else
-          {:prompt, "Command `#{cmd_str}` is not in `permissions.allow` under mode `#{mode}`.",
-           "high"}
-        end
-
-      safe_effects?(effects) ->
+      safe_effects?(eval.effects) ->
         :allow
 
-      mode == "accept-edits" ->
-        if tool_name in permission_list(settings, "allowTools") do
-          :allow
-        else
-          {:prompt, "Tool `#{tool_name}` is not allowed by default in mode `accept-edits`.",
-           risk(effects)}
-        end
+      eval.mode == "accept-edits" ->
+        if eval.tool_name in permission_list(eval.settings, "allowTools"),
+          do: :allow,
+          else:
+            {:prompt, "Tool `#{eval.tool_name}` is not allowed by default in mode `accept-edits`.",
+             risk(eval.effects)}
 
       true ->
         :allow
+    end
+  end
+
+  defp resolve_command_permission(eval) do
+    if eval.mode == "auto" or approved_command?(eval.args, eval.settings, eval.policy) do
+      :allow
+    else
+      {:prompt,
+       "Command `#{command_string(eval.args)}` is not in `permissions.allow` under mode `#{eval.mode}`.",
+       "high"}
     end
   end
 

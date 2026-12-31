@@ -75,63 +75,60 @@ defmodule SuperPi.TUI.Owl do
   Executes a single TUI command or prompt line against `conversation_id` and returns the formatted string output.
   """
   def handle_line(conversation_id, pid, line) when is_binary(line) do
-    trimmed = String.trim(line)
+    dispatch_line(conversation_id, pid, String.trim(line))
+  end
 
-    cond do
-      trimmed in ["/quit", "/exit", ":q"] ->
-        "Session ended."
+  defp dispatch_line(_conversation_id, _pid, cmd) when cmd in ["/quit", "/exit", ":q"],
+    do: "Session ended."
 
-      trimmed == "/fork" ->
-        {visible, _graph} = Context.visible_entries_with_graph(conversation_id)
+  defp dispatch_line(conversation_id, _pid, "/fork") do
+    {visible, _graph} = Context.visible_entries_with_graph(conversation_id)
 
-        case List.last(visible) do
-          nil ->
-            "Cannot fork conversation ##{conversation_id}: no entries to fork from."
+    case List.last(visible) do
+      nil ->
+        "Cannot fork conversation ##{conversation_id}: no entries to fork from."
 
-          last_entry ->
-            child = Storage.fork_conversation!(conversation_id, last_entry.id)
-            "Forked conversation ##{conversation_id} to ##{child.id}"
-        end
+      last_entry ->
+        child = Storage.fork_conversation!(conversation_id, last_entry.id)
+        "Forked conversation ##{conversation_id} to ##{child.id}"
+    end
+  end
 
-      trimmed == "/status" ->
-        render_status_bar(conversation_id)
+  defp dispatch_line(conversation_id, _pid, "/status"), do: render_status_bar(conversation_id)
 
-      trimmed == "/compact" ->
-        case Machine.compact(pid) do
-          {:ok, :cancelled} ->
-            "Compaction cancelled."
+  defp dispatch_line(conversation_id, pid, "/compact") do
+    case Machine.compact(pid, timeout: 30_000) do
+      {:ok, :cancelled} ->
+        "Compaction cancelled."
 
-          {:ok, :noop} ->
-            "Compaction no-op: context size does not exceed threshold."
+      {:ok, :noop} ->
+        "Compaction no-op: context size does not exceed threshold."
 
-          {:ok, %{head_entry_id: head_id, summary: summary}} ->
-            "Compacted conversation ##{conversation_id} (head_entry_id=#{head_id}): #{summary}"
+      {:ok, %{head_entry_id: head_id, summary: summary}} ->
+        "Compacted conversation ##{conversation_id} (head_entry_id=#{head_id}): #{summary}"
 
-          {:ok, info} when is_map(info) ->
-            head_id = Map.get(info, :head_entry_id) || Map.get(info, "head_entry_id")
-            summary = Map.get(info, :summary) || Map.get(info, "summary")
-            "Compacted conversation ##{conversation_id} (head_entry_id=#{head_id}): #{summary}"
+      {:ok, info} when is_map(info) ->
+        head_id = Map.get(info, :head_entry_id) || Map.get(info, "head_entry_id")
+        summary = Map.get(info, :summary) || Map.get(info, "summary")
+        "Compacted conversation ##{conversation_id} (head_entry_id=#{head_id}): #{summary}"
 
-          {:ok, other} ->
-            "Compaction finished: #{inspect(other)}"
+      {:ok, other} ->
+        "Compaction finished: #{inspect(other)}"
 
-          {:error, reason} ->
-            "Compaction failed: #{SuperPi.AI.Provider.format_error(reason)}"
-        end
+      {:error, reason} ->
+        "Compaction failed: #{SuperPi.AI.Provider.format_error(reason)}"
+    end
+  end
 
-      trimmed == "/context" ->
-        derived = Context.derive(conversation_id)
+  defp dispatch_line(conversation_id, _pid, "/context") do
+    derived = Context.derive(conversation_id)
+    "Derived context: #{length(derived.messages)} messages, #{length(derived.tools)} active tools."
+  end
 
-        "Derived context: #{length(derived.messages)} messages, #{length(derived.tools)} active tools."
-
-      true ->
-        case Machine.submit(pid, trimmed, mode: :queue) do
-          {:ok, msg} ->
-            render_assistant_message(msg)
-
-          {:error, reason} ->
-            "Error: #{SuperPi.AI.Provider.format_error(reason)}"
-        end
+  defp dispatch_line(_conversation_id, pid, trimmed) do
+    case Machine.submit(pid, trimmed, mode: :queue, timeout: 30_000) do
+      {:ok, msg} -> render_assistant_message(msg)
+      {:error, reason} -> "Error: #{SuperPi.AI.Provider.format_error(reason)}"
     end
   end
 

@@ -66,121 +66,121 @@ defmodule SuperPi.Plugins.Todo do
     args = if is_map(args), do: args, else: %{}
     conv_id = Map.get(ctx, :conversation_id)
     action = to_string(Map.get(args, "action") || Map.get(args, :action) || "list")
-    text = Map.get(args, "text") || Map.get(args, :text)
-    item_id = Map.get(args, "id") || Map.get(args, :id)
-
     todos = get_todos(conv_id)
 
     case action do
-      "add" when is_binary(text) and byte_size(text) > 0 ->
-        cond do
-          length(todos) >= @todos_max ->
-            %{
-              "output" => "Todo list is full (max #{@todos_max} items).",
-              "structured_output" => %{"action" => action, "error" => "limit_exceeded"},
-              "details" => %{"action" => action, "count" => length(todos)},
-              "is_error" => true
-            }
-
-          byte_size(text) > @todo_text_bytes_max ->
-            %{
-              "output" => "Todo text exceeds #{@todo_text_bytes_max} bytes.",
-              "structured_output" => %{"action" => action, "error" => "text_too_long"},
-              "details" => %{"action" => action},
-              "is_error" => true
-            }
-
-          true ->
-            next_id = (Enum.map(todos, & &1["id"]) |> Enum.max(fn -> 0 end)) + 1
-            new_item = %{"id" => next_id, "text" => text, "done" => false}
-            list = todos ++ [new_item]
-
-            case save_todos(conv_id, list) do
-              :ok ->
-                %{
-                  "output" => "Added todo ##{next_id}: #{text}",
-                  "structured_output" => %{"todos" => list, "action" => action},
-                  "details" => %{"action" => action, "count" => length(list)}
-                }
-
-              {:error, err} ->
-                %{
-                  "output" => "Failed to save todo item: #{inspect(err)}",
-                  "structured_output" => %{"action" => action, "error" => inspect(err)},
-                  "details" => %{"action" => action},
-                  "is_error" => true
-                }
-            end
-        end
+      "add" ->
+        handle_add(conv_id, todos, Map.get(args, "text") || Map.get(args, :text))
 
       "toggle" ->
-        case Enum.find(todos, &(&1["id"] == item_id)) do
-          nil ->
-            %{
-              "output" => "Todo item ##{item_id} not found",
-              "structured_output" => %{"todos" => todos, "action" => action},
-              "details" => %{"action" => action, "count" => length(todos)},
-              "is_error" => true
-            }
-
-          item ->
-            list =
-              Enum.map(todos, fn i ->
-                if i["id"] == item_id, do: Map.update(i, "done", true, &(not &1)), else: i
-              end)
-
-            new_done = not Map.get(item, "done", false)
-            status = if new_done, do: "completed", else: "pending"
-
-            case save_todos(conv_id, list) do
-              :ok ->
-                %{
-                  "output" => "Toggled todo ##{item_id} to #{status}",
-                  "structured_output" => %{"todos" => list, "action" => action},
-                  "details" => %{"action" => action, "count" => length(list)}
-                }
-
-              {:error, err} ->
-                %{
-                  "output" => "Failed to toggle todo item: #{inspect(err)}",
-                  "structured_output" => %{"action" => action, "error" => inspect(err)},
-                  "details" => %{"action" => action},
-                  "is_error" => true
-                }
-            end
-        end
+        handle_toggle(conv_id, todos, Map.get(args, "id") || Map.get(args, :id))
 
       "clear" ->
-        list = Enum.filter(todos, &(&1["done"] == false))
-
-        case save_todos(conv_id, list) do
-          :ok ->
-            %{
-              "output" => "Cleared completed todos (remaining: #{length(list)})",
-              "structured_output" => %{"todos" => list, "action" => action},
-              "details" => %{"action" => action, "count" => length(list)}
-            }
-
-          {:error, err} ->
-            %{
-              "output" => "Failed to clear completed todos: #{inspect(err)}",
-              "structured_output" => %{"action" => action, "error" => inspect(err)},
-              "details" => %{"action" => action},
-              "is_error" => true
-            }
-        end
+        handle_clear(conv_id, todos)
 
       _ ->
-        %{
-          "output" => "Current checklist:\n" <> render_checklist(todos),
-          "structured_output" => %{"todos" => todos, "action" => action},
-          "details" => %{"action" => action, "count" => length(todos)}
-        }
+        handle_list(todos, action)
     end
   end
 
   def wrap_tool(_name, args, next, _ctx) do
     next.(args)
+  end
+
+  defp handle_add(conv_id, todos, text) when is_binary(text) and byte_size(text) > 0 do
+    cond do
+      length(todos) >= @todos_max ->
+        error_result("add", "Todo list is full (max #{@todos_max} items).", "limit_exceeded",
+          count: length(todos)
+        )
+
+      byte_size(text) > @todo_text_bytes_max ->
+        error_result("add", "Todo text exceeds #{@todo_text_bytes_max} bytes.", "text_too_long")
+
+      true ->
+        next_id = (Enum.map(todos, & &1["id"]) |> Enum.max(fn -> 0 end)) + 1
+        list = todos ++ [%{"id" => next_id, "text" => text, "done" => false}]
+        persist_todos(conv_id, list, "add", "Added todo ##{next_id}: #{text}", "save todo item")
+    end
+  end
+
+  defp handle_add(_conv_id, todos, _text), do: handle_list(todos, "add")
+
+  defp handle_toggle(conv_id, todos, item_id) do
+    case Enum.find(todos, &(&1["id"] == item_id)) do
+      nil ->
+        %{
+          "output" => "Todo item ##{item_id} not found",
+          "structured_output" => %{"todos" => todos, "action" => "toggle"},
+          "details" => %{"action" => "toggle", "count" => length(todos)},
+          "is_error" => true
+        }
+
+      item ->
+        list =
+          Enum.map(todos, fn i ->
+            if i["id"] == item_id, do: Map.update(i, "done", true, &(not &1)), else: i
+          end)
+
+        status = if not Map.get(item, "done", false), do: "completed", else: "pending"
+
+        persist_todos(
+          conv_id,
+          list,
+          "toggle",
+          "Toggled todo ##{item_id} to #{status}",
+          "toggle todo item"
+        )
+    end
+  end
+
+  defp handle_clear(conv_id, todos) do
+    list = Enum.filter(todos, &(&1["done"] == false))
+
+    persist_todos(
+      conv_id,
+      list,
+      "clear",
+      "Cleared completed todos (remaining: #{length(list)})",
+      "clear completed todos"
+    )
+  end
+
+  defp handle_list(todos, action) do
+    %{
+      "output" => "Current checklist:\n" <> render_checklist(todos),
+      "structured_output" => %{"todos" => todos, "action" => action},
+      "details" => %{"action" => action, "count" => length(todos)}
+    }
+  end
+
+  defp persist_todos(conv_id, list, action, ok_message, err_verb) do
+    case save_todos(conv_id, list) do
+      :ok ->
+        %{
+          "output" => ok_message,
+          "structured_output" => %{"todos" => list, "action" => action},
+          "details" => %{"action" => action, "count" => length(list)}
+        }
+
+      {:error, err} ->
+        error_result(action, "Failed to #{err_verb}: #{inspect(err)}", inspect(err))
+    end
+  end
+
+  defp error_result(action, output, err_code, extra \\ []) do
+    details =
+      case Keyword.get(extra, :count) do
+        nil -> %{"action" => action}
+        count -> %{"action" => action, "count" => count}
+      end
+
+    %{
+      "output" => output,
+      "structured_output" => %{"action" => action, "error" => err_code},
+      "details" => details,
+      "is_error" => true
+    }
   end
 
   defp get_todos(nil), do: []

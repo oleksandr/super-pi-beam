@@ -727,81 +727,102 @@ defmodule SuperPi.MCP.Transport.StreamableHTTP do
   end
 
   defp process_normalized_sse(sse_state, normalized, next_trailing_cr?, cr_bytes, max_bytes) do
-    {boundary_events, sse_state, rest} =
-      case {sse_state.trailing_nl?, normalized} do
-        {true, <<"\n", after_nl::binary>>} ->
-          block = sse_state.chunks |> Enum.reverse() |> IO.iodata_to_binary()
-          {parse_event(block), sse_new(), after_nl}
-
-        _ ->
-          {[], sse_state, normalized}
-      end
+    {boundary_events, sse_state, rest} = process_sse_boundary(sse_state, normalized)
 
     if rest == "" do
-      if sse_state.size + cr_bytes > max_bytes do
-        {:error, :sse_buffer_overflow}
-      else
-        {:ok, boundary_events, %{sse_state | trailing_cr?: next_trailing_cr?}}
-      end
+      if sse_state.size + cr_bytes > max_bytes,
+        do: {:error, :sse_buffer_overflow},
+        else: {:ok, boundary_events, %{sse_state | trailing_cr?: next_trailing_cr?}}
     else
       case :binary.split(rest, "\n\n", [:global]) do
         [single] ->
-          new_size = sse_state.size + byte_size(single)
-
-          if new_size + cr_bytes > max_bytes do
-            {:error, :sse_buffer_overflow}
-          else
-            next_state = %{
-              chunks: [single | sse_state.chunks],
-              size: new_size,
-              trailing_cr?: next_trailing_cr?,
-              trailing_nl?: :binary.last(single) == ?\n
-            }
-
-            {:ok, boundary_events, next_state}
-          end
+          process_sse_single(
+            sse_state,
+            boundary_events,
+            single,
+            next_trailing_cr?,
+            cr_bytes,
+            max_bytes
+          )
 
         [first | more] ->
-          {middle, [tail]} = Enum.split(more, -1)
-          first_size = sse_state.size + byte_size(first)
-          tail_size = byte_size(tail)
-
-          cond do
-            first_size > max_bytes ->
-              {:error, :sse_buffer_overflow}
-
-            Enum.any?(middle, &(byte_size(&1) > max_bytes)) ->
-              {:error, :sse_buffer_overflow}
-
-            tail_size + cr_bytes > max_bytes ->
-              {:error, :sse_buffer_overflow}
-
-            true ->
-              first_block =
-                [first | sse_state.chunks]
-                |> Enum.reverse()
-                |> IO.iodata_to_binary()
-
-              events =
-                boundary_events ++
-                  parse_event(first_block) ++
-                  Enum.flat_map(middle, &parse_event/1)
-
-              next_state =
-                if tail == "" do
-                  %{chunks: [], size: 0, trailing_cr?: next_trailing_cr?, trailing_nl?: false}
-                else
-                  %{
-                    chunks: [tail],
-                    size: tail_size,
-                    trailing_cr?: next_trailing_cr?,
-                    trailing_nl?: :binary.last(tail) == ?\n
-                  }
-                end
-
-              {:ok, events, next_state}
-          end
+          process_sse_multi(
+            sse_state,
+            boundary_events,
+            first,
+            more,
+            next_trailing_cr?,
+            cr_bytes,
+            max_bytes
+          )
       end
+    end
+  end
+
+  defp process_sse_boundary(%{trailing_nl?: true} = sse_state, <<"\n", after_nl::binary>>) do
+    block = sse_state.chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    {parse_event(block), sse_new(), after_nl}
+  end
+
+  defp process_sse_boundary(sse_state, normalized), do: {[], sse_state, normalized}
+
+  defp process_sse_single(
+         sse_state,
+         boundary_events,
+         single,
+         next_trailing_cr?,
+         cr_bytes,
+         max_bytes
+       ) do
+    new_size = sse_state.size + byte_size(single)
+
+    if new_size + cr_bytes > max_bytes do
+      {:error, :sse_buffer_overflow}
+    else
+      next_state = %{
+        chunks: [:binary.copy(single) | sse_state.chunks],
+        size: new_size,
+        trailing_cr?: next_trailing_cr?,
+        trailing_nl?: :binary.last(single) == ?\n
+      }
+
+      {:ok, boundary_events, next_state}
+    end
+  end
+
+  defp process_sse_multi(
+         sse_state,
+         boundary_events,
+         first,
+         more,
+         next_trailing_cr?,
+         cr_bytes,
+         max_bytes
+       ) do
+    {middle, [tail]} = Enum.split(more, -1)
+    first_size = sse_state.size + byte_size(first)
+    tail_size = byte_size(tail)
+
+    if first_size > max_bytes or tail_size + cr_bytes > max_bytes or
+         Enum.any?(middle, &(byte_size(&1) > max_bytes)) do
+      {:error, :sse_buffer_overflow}
+    else
+      first_block = [first | sse_state.chunks] |> Enum.reverse() |> IO.iodata_to_binary()
+      events = boundary_events ++ parse_event(first_block) ++ Enum.flat_map(middle, &parse_event/1)
+
+      next_state =
+        if tail == "" do
+          %{chunks: [], size: 0, trailing_cr?: next_trailing_cr?, trailing_nl?: false}
+        else
+          %{
+            chunks: [:binary.copy(tail)],
+            size: tail_size,
+            trailing_cr?: next_trailing_cr?,
+            trailing_nl?: :binary.last(tail) == ?\n
+          }
+        end
+
+      {:ok, events, next_state}
     end
   end
 

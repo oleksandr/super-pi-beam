@@ -58,85 +58,10 @@ defmodule SuperPi.Plugins.Handoff do
   @impl true
   def wrap_tool("handoff", args, _next, ctx) do
     args = if is_map(args), do: args, else: %{}
-    goal = Map.get(args, "goal") || Map.get(args, :goal) || ""
-    summary = Map.get(args, "summary") || Map.get(args, :summary) || ""
-
-    files =
-      case Map.get(args, "files") || Map.get(args, :files) do
-        list when is_list(list) -> list
-        str when is_binary(str) -> [str]
-        _ -> []
-      end
-
     parent_conv_id = Map.get(ctx, :conversation_id)
-
-    files_bullet =
-      if files != [] do
-        "\nFiles involved:\n" <> Enum.map_join(files, "\n", &"- #{&1}")
-      else
-        ""
-      end
-
-    distilled_prompt =
-      """
-      ## Context Transfer
-      #{summary}#{files_bullet}
-
-      ## Task Goal
-      #{goal}
-      """
-      |> String.trim()
-
-    parent_agent =
-      if parent_conv_id do
-        SuperPi.Durable.Doc.snapshot("conversation", parent_conv_id, "pi.agent") || %{}
-      else
-        %{}
-      end
-
-    parent_model = Map.get(parent_agent, "model") || Map.get(parent_agent, :model)
-
-    # The child never has more permission than the parent: it copies the mode, workspace and
-    # permission settings. Without them the child would run in `auto` mode in the server's cwd.
-    child_agent =
-      %{
-        "systemSections" => [
-          %{
-            "id" => "handoff_context",
-            "content" =>
-              "You are working on a focused thread handed off from session #{parent_conv_id}."
-          }
-        ],
-        "tools" => SuperPi.Tools.active_llm_tools(),
-        "executionMode" => Map.get(parent_agent, "executionMode", "accept-edits"),
-        "dangerouslySkipPermissions" => Map.get(parent_agent, "dangerouslySkipPermissions") == true
-      }
-      |> Map.merge(
-        Map.take(parent_agent, [
-          "workspacePaths",
-          "approvedWorkspacePaths",
-          "globalConfigDir",
-          "appDataDir",
-          "settingsOverride",
-          "effort"
-        ])
-      )
-      |> then(fn a ->
-        if parent_model, do: Map.put(a, "model", parent_model), else: a
-      end)
-
-    # Create new clean child conversation in durable storage
-    child_conv =
-      Storage.create_conversation!(
-        parent_conversation_id: parent_conv_id,
-        agent: child_agent,
-        owner: if(parent_conv_id, do: SuperPi.Auth.owner(parent_conv_id))
-      )
-
-    Storage.append_entry!(child_conv.id, "pi.message", %{
-      "role" => "user",
-      "content" => [%{"type" => "text", "text" => distilled_prompt}]
-    })
+    distilled_prompt = build_distilled_prompt(args)
+    child_agent = build_child_agent(parent_conv_id)
+    child_conv = create_child_session!(parent_conv_id, child_agent, distilled_prompt)
 
     Logger.info("[Handoff] Created child session #{child_conv.id} from parent #{parent_conv_id}")
 
@@ -155,6 +80,83 @@ defmodule SuperPi.Plugins.Handoff do
 
   def wrap_tool(_name, args, next, _ctx) do
     next.(args)
+  end
+
+  defp build_distilled_prompt(args) do
+    goal = Map.get(args, "goal") || Map.get(args, :goal) || ""
+    summary = Map.get(args, "summary") || Map.get(args, :summary) || ""
+
+    files =
+      case Map.get(args, "files") || Map.get(args, :files) do
+        list when is_list(list) -> list
+        str when is_binary(str) -> [str]
+        _ -> []
+      end
+
+    files_bullet =
+      if files != [],
+        do: "\nFiles involved:\n" <> Enum.map_join(files, "\n", &"- #{&1}"),
+        else: ""
+
+    """
+    ## Context Transfer
+    #{summary}#{files_bullet}
+
+    ## Task Goal
+    #{goal}
+    """
+    |> String.trim()
+  end
+
+  defp build_child_agent(parent_conv_id) do
+    parent_agent =
+      if parent_conv_id,
+        do: SuperPi.Durable.Doc.snapshot("conversation", parent_conv_id, "pi.agent") || %{},
+        else: %{}
+
+    parent_model = Map.get(parent_agent, "model") || Map.get(parent_agent, :model)
+
+    # The child never has more permission than the parent: it copies the mode, workspace and
+    # permission settings. Without them the child would run in `auto` mode in the server's cwd.
+    %{
+      "systemSections" => [
+        %{
+          "id" => "handoff_context",
+          "content" =>
+            "You are working on a focused thread handed off from session #{parent_conv_id}."
+        }
+      ],
+      "tools" => SuperPi.Tools.active_llm_tools(),
+      "executionMode" => Map.get(parent_agent, "executionMode", "accept-edits"),
+      "dangerouslySkipPermissions" => Map.get(parent_agent, "dangerouslySkipPermissions") == true
+    }
+    |> Map.merge(
+      Map.take(parent_agent, [
+        "workspacePaths",
+        "approvedWorkspacePaths",
+        "globalConfigDir",
+        "appDataDir",
+        "settingsOverride",
+        "effort"
+      ])
+    )
+    |> then(fn a -> if parent_model, do: Map.put(a, "model", parent_model), else: a end)
+  end
+
+  defp create_child_session!(parent_conv_id, child_agent, distilled_prompt) do
+    child_conv =
+      Storage.create_conversation!(
+        parent_conversation_id: parent_conv_id,
+        agent: child_agent,
+        owner: if(parent_conv_id, do: SuperPi.Auth.owner(parent_conv_id))
+      )
+
+    Storage.append_entry!(child_conv.id, "pi.message", %{
+      "role" => "user",
+      "content" => [%{"type" => "text", "text" => distilled_prompt}]
+    })
+
+    child_conv
   end
 
   @doc """

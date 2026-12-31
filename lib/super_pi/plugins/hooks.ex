@@ -459,82 +459,45 @@ defmodule SuperPi.Plugins.Hooks do
     end
   end
 
+  @hooks_file_bytes_max 512 * 1024
+
   defp load_merged_handlers(hooks_files, event_name) do
-    Enum.flat_map(hooks_files, fn file ->
-      hook_dir = Path.dirname(file)
-
-      case File.read(file) do
-        {:ok, raw} ->
-          case JSON.decode(raw) do
-            {:ok, map} when is_map(map) ->
-              map
-              |> Enum.sort_by(fn {k, _} -> k end)
-              |> Enum.flat_map(fn {_hook_name, spec} ->
-                if is_map(spec) and Map.get(spec, "enabled", true) != false do
-                  case Map.get(spec, event_name, []) do
-                    list when is_list(list) -> Enum.map(list, fn h -> {hook_dir, h} end)
-                    _ -> []
-                  end
-                else
-                  []
-                end
-              end)
-
-            _ ->
-              []
-          end
-
-        _ ->
-          []
-      end
-    end)
+    for {hook_dir, spec} <- read_enabled_hook_specs(hooks_files),
+        h <- List.wrap(Map.get(spec, event_name, [])) do
+      {hook_dir, h}
+    end
   end
 
   defp load_matched_tool_handlers(hooks_files, event_name, tool_name) do
-    Enum.flat_map(hooks_files, fn file ->
-      hook_dir = Path.dirname(file)
+    for {hook_dir, spec} <- read_enabled_hook_specs(hooks_files),
+        group <- List.wrap(Map.get(spec, event_name, [])),
+        is_map(group),
+        matcher_matches?(Map.get(group, "matcher", "*"), tool_name),
+        h <- List.wrap(Map.get(group, "hooks", [])) do
+      {hook_dir, h}
+    end
+  end
 
-      case File.read(file) do
-        {:ok, raw} ->
-          case JSON.decode(raw) do
-            {:ok, map} when is_map(map) ->
-              map
-              |> Enum.sort_by(fn {k, _} -> k end)
-              |> Enum.flat_map(fn {_hook_name, spec} ->
-                if is_map(spec) and Map.get(spec, "enabled", true) != false do
-                  case Map.get(spec, event_name, []) do
-                    list when is_list(list) ->
-                      Enum.flat_map(list, fn group ->
-                        if is_map(group) and
-                             matcher_matches?(Map.get(group, "matcher", "*"), tool_name) do
-                          case Map.get(group, "hooks", []) do
-                            hooks when is_list(hooks) ->
-                              Enum.map(hooks, fn h -> {hook_dir, h} end)
+  defp read_enabled_hook_specs(hooks_files) do
+    Enum.flat_map(hooks_files, &read_single_hook_file/1)
+  end
 
-                            _ ->
-                              []
-                          end
-                        else
-                          []
-                        end
-                      end)
+  defp read_single_hook_file(file) do
+    hook_dir = Path.dirname(file)
 
-                    _ ->
-                      []
-                  end
-                else
-                  []
-                end
-              end)
-
-            _ ->
-              []
-          end
-
-        _ ->
-          []
-      end
-    end)
+    with {:ok, %File.Stat{size: size}} when size <= @hooks_file_bytes_max <- File.stat(file),
+         {:ok, raw} <- File.read(file),
+         {:ok, map} when is_map(map) <- JSON.decode(raw) do
+      map
+      |> Enum.sort_by(fn {k, _} -> k end)
+      |> Enum.flat_map(fn {_hook_name, spec} ->
+        if is_map(spec) and Map.get(spec, "enabled", true) != false,
+          do: [{hook_dir, spec}],
+          else: []
+      end)
+    else
+      _ -> []
+    end
   end
 
   defp extract_injected_texts(steps) do

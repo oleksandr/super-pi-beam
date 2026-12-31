@@ -135,75 +135,89 @@ defmodule SuperPi.Compaction do
           | {:enqueued, Oban.Job.t()}
   def compact!(conversation_id, mode \\ :manual, opts \\ [])
       when mode in [:manual, :threshold, :background, :overflow] do
-    keep_recent_tokens =
-      case mode do
-        :overflow -> Keyword.get(opts, :keep_recent_tokens, div(@default_keep_recent_tokens, 2))
-        _ -> Keyword.get(opts, :keep_recent_tokens, @default_keep_recent_tokens)
-      end
+    keep_recent_tokens = keep_recent_tokens_for(mode, opts)
 
     if mode == :background and Keyword.get(opts, :enqueue, false) do
-      {:ok, job} =
-        %{"conversation_id" => conversation_id, "keep_recent_tokens" => keep_recent_tokens}
-        |> CompactionWorker.new()
-        |> Oban.insert()
-
-      {:enqueued, job}
+      enqueue_background_compaction(conversation_id, keep_recent_tokens)
     else
-      {all_visible, _} = Context.visible_entries_with_graph(conversation_id)
-
-      # Find any previous compaction head cutoff
-      prev_head_id =
-        Enum.reverse(all_visible)
-        |> Enum.find_value(fn
-          %Entry{head_entry_id: hid} when is_integer(hid) -> hid
-          _ -> nil
-        end)
-
-      # Eligible entries are active entries (from prev_head_id onwards, ignoring existing compaction markers)
-      eligible_entries =
-        if prev_head_id do
-          Enum.filter(all_visible, fn e -> e.id >= prev_head_id and e.kind != "pi.compaction" end)
-        else
-          all_visible
-        end
-
-      eligible_messages = Enum.filter(eligible_entries, &(&1.kind == "pi.message"))
-
-      if length(eligible_messages) <= 1 do
-        {:ok, :noop}
-      else
-        {prefix, tail, raw_head_id} = find_safe_cut_point(eligible_entries, keep_recent_tokens)
-
-        head_entry_id =
-          if prev_head_id, do: max(raw_head_id || 0, prev_head_id), else: raw_head_id
-
-        summarizer = Keyword.get(opts, :summarizer, &default_summarizer/2)
-        summary_text = summarizer.(prefix, mode)
-
-        entry =
-          Storage.append_entry!(
-            conversation_id,
-            "pi.compaction",
-            %{
-              "summary" => summary_text,
-              "mode" => Atom.to_string(mode),
-              "compactedCount" => length(prefix),
-              "keptCount" => length(tail)
-            },
-            head_entry_id: head_entry_id
-          )
-
-        {:ok,
-         %{
-           entry: entry,
-           mode: mode,
-           head_entry_id: head_entry_id,
-           compacted_count: length(prefix),
-           kept_count: length(tail),
-           summary: summary_text
-         }}
-      end
+      run_compaction!(conversation_id, mode, keep_recent_tokens, opts)
     end
+  end
+
+  defp keep_recent_tokens_for(:overflow, opts),
+    do: Keyword.get(opts, :keep_recent_tokens, div(@default_keep_recent_tokens, 2))
+
+  defp keep_recent_tokens_for(_mode, opts),
+    do: Keyword.get(opts, :keep_recent_tokens, @default_keep_recent_tokens)
+
+  defp enqueue_background_compaction(conversation_id, keep_recent_tokens) do
+    {:ok, job} =
+      %{"conversation_id" => conversation_id, "keep_recent_tokens" => keep_recent_tokens}
+      |> CompactionWorker.new()
+      |> Oban.insert()
+
+    {:enqueued, job}
+  end
+
+  defp run_compaction!(conversation_id, mode, keep_recent_tokens, opts) do
+    {eligible_entries, prev_head_id} = eligible_entries_for_compaction(conversation_id)
+    eligible_messages = Enum.filter(eligible_entries, &(&1.kind == "pi.message"))
+
+    if length(eligible_messages) <= 1 do
+      {:ok, :noop}
+    else
+      {prefix, tail, raw_head_id} = find_safe_cut_point(eligible_entries, keep_recent_tokens)
+
+      head_entry_id =
+        if prev_head_id, do: max(raw_head_id || 0, prev_head_id), else: raw_head_id
+
+      summarizer = Keyword.get(opts, :summarizer, &default_summarizer/2)
+      summary_text = summarizer.(prefix, mode)
+
+      entry =
+        Storage.append_entry!(
+          conversation_id,
+          "pi.compaction",
+          %{
+            "summary" => summary_text,
+            "mode" => Atom.to_string(mode),
+            "compactedCount" => length(prefix),
+            "keptCount" => length(tail)
+          },
+          head_entry_id: head_entry_id
+        )
+
+      {:ok,
+       %{
+         entry: entry,
+         mode: mode,
+         head_entry_id: head_entry_id,
+         compacted_count: length(prefix),
+         kept_count: length(tail),
+         summary: summary_text
+       }}
+    end
+  end
+
+  defp eligible_entries_for_compaction(conversation_id) do
+    {all_visible, _} = Context.visible_entries_with_graph(conversation_id)
+
+    prev_head_id =
+      all_visible
+      |> Enum.reverse()
+      |> Enum.find_value(fn
+        %Entry{head_entry_id: hid} when is_integer(hid) -> hid
+        _ -> nil
+      end)
+
+    eligible =
+      if prev_head_id do
+        Enum.filter(all_visible, fn e -> e.id >= prev_head_id and e.kind != "pi.compaction" end)
+      else
+        all_visible
+      end
+
+    {eligible, prev_head_id}
   end
 
   # --- Private Helpers ---
