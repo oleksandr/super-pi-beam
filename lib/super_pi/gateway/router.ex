@@ -88,7 +88,7 @@ defmodule SuperPi.Gateway.Router do
     send_json(conn, 200, %{
       "status" => "ok",
       "app" => "super-pi-beam",
-      "version" => "0.3.0",
+      "version" => "0.4.0",
       "description" => "Super-Pi-BEAM OpenAI-Compatible Upstream Inference Gateway"
     })
   end

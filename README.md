@@ -54,7 +54,7 @@ Add `super_pi` to your `mix.exs` dependencies:
 ```elixir
 def deps do
   [
-    {:super_pi, "~> 0.3.0"}
+    {:super_pi, "~> 0.4.0"}
   ]
 end
 ```

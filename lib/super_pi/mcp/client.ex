@@ -171,7 +171,7 @@ defmodule SuperPi.MCP.Client do
     %{
       "protocolVersion" => transport.protocol_version(),
       "capabilities" => %{},
-      "clientInfo" => %{"name" => "super-pi-beam", "version" => "0.3.0"}
+      "clientInfo" => %{"name" => "super-pi-beam", "version" => "0.4.0"}
     }
   end
 

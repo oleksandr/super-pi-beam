@@ -252,7 +252,7 @@ defmodule SuperPi.CLI do
     do: execute_session(flags, [], Keyword.put(opts, :chat, true))
 
   defp dispatch_subcommand("changelog", _rest, _flags, _opts),
-    do: {0, "Super-Pi-BEAM v0.3.0 (OTP 28 / Elixir 1.20)"}
+    do: {0, "Super-Pi-BEAM v0.4.0 (OTP 28 / Elixir 1.20)"}
 
   defp format_models_catalog do
     SuperPi.AI.Providers.catalog()

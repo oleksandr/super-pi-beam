@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Security
+- **Safe Deserialization**: Enforced `[:safe]` option in `SuperPi.CodeMode.Journal` `:erlang.binary_to_term/2` replay decoding.
+- **Fail-Closed Path & Auth Hardening**:
+  - Replaced leaf-only symlink check in `SuperPi.Plugins.ProtectedPaths` with bounded component-by-component canonical resolution (40-hop cap, failing closed on symlink cycles and catching symlinked parent directories).
+  - Hardened `SuperPi.Plugins.Permissions` symlink loop exhaustion, `SuperPi.Auth` malformed token config, `SuperPi.Env.Workspace.offered_tools/2`, `SuperPi.Artifacts.delete/2`, `SuperPi.Env.Shared.lock_key/1`, and `SuperPi.Repo.active_repo/0` to fail closed.
+  - Verified `git add` and `.env` unstage exit status in `SuperPi.Plugins.AutoCommit` before committing (including unborn `HEAD` repos).
+
+### Added
+- **Permanent TigerStyle AST Audit Suite (`SuperPi.TigerStyleAuditTest`)**: Enforces zero `String.to_atom/1`/`List.to_atom/1`, zero unsafe `:erlang.binary_to_term/1`, 100% `@enforce_keys` coverage on structs, zero implicit-`:infinity` `GenServer.stop/1`/`:gen_statem.stop/1`, zero implicit-timeout `GenServer.call/2`/`:gen_statem.call/2`, and the 70-line production function limit on every `mix test`.
+- **HexDocs Guides Structure**: Streamlined `README.md` into a concise overview and organized full reference documentation into `guides/` (`interfaces.md`, `harnesses-and-plugins.md`, `configuration-and-security.md`, `deployment-and-operations.md`) with ExDoc `groups_for_extras` and `groups_for_modules`.
+
+### Changed
+- **Comprehensive Resource, Concurrency & Timeout Bounds**:
+  - Bounded `Conversation.Machine` `:after_run` continuations, turn steps, tool calls per turn, steer/deferred write queues, and `:awaiting_children` polling.
+  - Bounded `StreamNormalizer` line/stream buffers and `parse_partial_json` size; bounded `CommandRunner.Default` output bytes, `Env.Local` file reads & directory walk depth, `SandboxRunner` spill disk size & process-tree kill depth, `InlineBash` expansions, `Plugins.Hooks` timeouts & file size, `Plugins.Subagent` per-call fan-out, and `Plugins.Todo` list size.
+  - Bounded `MCP.Transport.Stdio` `:noeol` line accumulation, `MCP.Client` pagination/pending/waiters, `MCP.HTTPPlug` batch/body limits, `MCP.Transport.StreamableHTTP` supervised tasks, `ACP.Server` sessions/pending maps, `RPC.Server` client concurrency/line buffers, `DeferredFlusher` pending ETS, `UI.Pending` ETS, and `UI.Broker` timeout ceiling.
+  - Added explicit `Oban.Worker.timeout/1` callbacks across all Oban workers and bounded recursion/cycle guards across `Durable.Context`, `Durable.Doc`, `Durable.TaskEngine`, `Memory`, `Discovery`, and `Web.Fetch`.
+- **Hot-Path Performance & BEAM Sympathy**:
+  - Buffered `Durable.Doc` transaction cache writes until DB commit (eliminating dirty uncommitted reads while preserving read-your-own-writes), skipped `reconstruct_doc_value` on `"latest"` writes, and queried the latest checkpoint base (`LIMIT 1`).
+  - Eliminated N+1 DB queries in `Schedule.settle_runs/0` and `Memory.free_slug/2`, fixed exponential `O(2^d)` nested table traversal in `Web.Extract`, stopped copying full `%Machine{}` structs into tool tasks, replaced `:ets.tab2list/1` in `MCP.Manager`, and switched `OpenAI.Auth` ETS to `:protected`.
+  - Migrated remaining non-pretty `Jason.encode` calls to Elixir stdlib `JSON.encode!/1`, set `line_length: 100` in `.formatter.exs`, and decomposed all logic functions > 70 lines and top Credo complexity hotspots.
+
+### Fixed
+- Fixed livelocking `Gateway.AGUI.collect_batch/2` and per-event resetting SSE timeouts in `Gateway.AGUI` and `Gateway.Router` by switching to monotonic deadlines.
+- Fixed UTF-8 mid-codepoint truncation in `SubagentWorker.truncate/1`, idle `FileLock` GenServer leaks, uncancelled `RegistryWatch` timers, SQLite bind-parameter overflow in `Gateway.Sessions.prune/0`, and non-integer guard bugs in `AI.Retry` and `Memory.Search`.
+- Added paired Ecto changeset invariants across `Document`, `DocumentRevision`, `Task`, `Submission`, `Memory`, `MemoryLink`, and `Entry`.
+
 ## [0.3.0] - 2026-12-30
 
 ### Security
